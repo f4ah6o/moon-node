@@ -665,8 +665,16 @@ async function handleRequest(rawLine) {
   };
 }
 
-const server = net.createServer((socket) => {
+const server = net.createServer({ allowHalfOpen: true }, (socket) => {
   let buf = "";
+  let pending = 0;
+  let ended = false;
+  const maybeClose = () => {
+    if (ended && pending === 0 && !socket.writableEnded) {
+      socket.end();
+    }
+  };
+  socket.on("error", () => {});
   socket.on("data", (chunk) => {
     buf += chunk.toString("utf8");
     let nl;
@@ -674,14 +682,23 @@ const server = net.createServer((socket) => {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (!line) continue;
+      pending += 1;
       handleRequest(line)
         .then((resp) => {
           socket.end(JSON.stringify(resp) + "\\n");
         })
         .catch((err) => {
           socket.end(JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err) }) + "\\n");
+        })
+        .finally(() => {
+          pending -= 1;
+          maybeClose();
         });
     }
+  });
+  socket.on("end", () => {
+    ended = true;
+    maybeClose();
   });
 });
 
