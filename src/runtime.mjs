@@ -295,18 +295,322 @@ export function createMoonNodeCommands({ onTrace = () => {} } = {}) {
   };
 }
 
+export const VP_CLI_SOURCE = `"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const OPT_DIR = "/opt/moon-node";
+
+function loadAddon(name) {
+  return require(path.join(OPT_DIR, name + ".linux-arm64-musl.node"));
+}
+
+async function runFmt(files, checkOnly) {
+  const oxfmt = loadAddon("oxfmt");
+  let changed = 0;
+  for (const file of files) {
+    const abs = path.resolve(file);
+    const src = fs.readFileSync(abs, "utf8");
+    const res = await oxfmt.format(
+      path.basename(abs),
+      src,
+      { semi: true },
+      async () => [],
+      async () => "",
+      async () => "",
+      async () => "",
+    );
+    if (res.errors && res.errors.length > 0) {
+      for (const e of res.errors) {
+        console.error(e.message || String(e));
+      }
+      process.exitCode = 1;
+      continue;
+    }
+    if (res.code !== src) {
+      changed += 1;
+      if (checkOnly) {
+        console.log("Needs formatting: " + file);
+      } else {
+        fs.writeFileSync(abs, res.code, "utf8");
+        console.log("Formatted: " + file);
+      }
+    } else {
+      console.log("Already formatted: " + file);
+    }
+  }
+  if (checkOnly && changed > 0) process.exitCode = 1;
+}
+
+async function runLint(files) {
+  const oxlint = loadAddon("oxlint");
+  const args = [...files.map((f) => path.resolve(f)), "--threads=1"];
+  const ok = await oxlint.lint(
+    args,
+    async () => JSON.stringify({ Success: { name: "", ruleNames: [] } }),
+    () => {},
+    () => JSON.stringify({ Success: [] }),
+    async () => {},
+    () => {},
+    async () => JSON.stringify({ Success: [] }),
+  );
+  if (!ok) process.exitCode = 1;
+}
+
+async function main() {
+  const [sub, ...rest] = process.argv.slice(2);
+  if (!sub || sub === "-v" || sub === "--version" || sub === "version") {
+    console.log("vp (moon-node Vite+ compatible CLI) | oxlint 1.43.0 + oxfmt 0.28.0 + Node " + process.version);
+    return;
+  }
+  const files = rest.filter((a) => !a.startsWith("-"));
+  if (sub === "fmt") {
+    if (files.length === 0) throw new Error("Usage: vp fmt [--check] <file...>");
+    await runFmt(files, rest.includes("--check"));
+    return;
+  }
+  if (sub === "lint") {
+    if (files.length === 0) throw new Error("Usage: vp lint <file...>");
+    await runLint(files);
+    return;
+  }
+  if (sub === "check") {
+    if (files.length === 0) throw new Error("Usage: vp check <file...>");
+    await runFmt(files, true);
+    await runLint(files);
+    return;
+  }
+  if (sub === "test") {
+    const res = spawnSync(process.execPath, ["--test", ...rest], { stdio: "inherit" });
+    process.exitCode = res.status ?? 1;
+    return;
+  }
+  throw new Error("Unknown vp subcommand: " + sub + " (supported: fmt, lint, check, test, --version)");
+}
+
+main().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+`;
+
 export const ZYGOTE_SERVER_SOURCE = `"use strict";
 const net = require("node:net");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
+const crypto = require("node:crypto");
+const { spawnSync } = require("node:child_process");
 
 const PORT = Number(process.env.MOON_NODE_ZYGOTE_PORT || 18080);
 const READY_FILE = process.env.MOON_NODE_ZYGOTE_READY || "/tmp/moon-node-zygote.ready";
+const OPT_DIR = "/opt/moon-node";
 const startedAt = Date.now();
 let evalCount = 0;
+let honoModulePromise = null;
+let honoCache = { hash: null, app: null };
+let oxfmtAddon = null;
 
-function handleRequest(rawLine) {
+function getHonoCtor() {
+  if (!honoModulePromise) {
+    honoModulePromise = import(path.join(OPT_DIR, "node_modules/hono/dist/index.js")).then((m) => m.Hono);
+  }
+  return honoModulePromise;
+}
+
+function getOxfmt() {
+  if (!oxfmtAddon) {
+    oxfmtAddon = require(path.join(OPT_DIR, "oxfmt.linux-arm64-musl.node"));
+  }
+  return oxfmtAddon;
+}
+
+async function handleHono(req) {
+  const t0 = performance.now();
+  const code = String(req.code || "");
+  if (!code.trim()) throw new Error("Missing Hono app code");
+  const hash = crypto.createHash("sha256").update(code).digest("hex");
+  let compiled = false;
+
+  if (req.reset || !honoCache.app || honoCache.hash !== hash) {
+    const Hono = await getHonoCtor();
+    const { DatabaseSync } = require("node:sqlite");
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const normalized = code.replace(/\\bexport\\s+default\\s+/, "return ");
+    const factory = new AsyncFunction(
+      "Hono",
+      "DatabaseSync",
+      "require",
+      "process",
+      "Buffer",
+      "URL",
+      "Request",
+      "Response",
+      "Headers",
+      "__moonNode",
+      normalized,
+    );
+    const app = await factory(
+      Hono,
+      DatabaseSync,
+      require,
+      process,
+      Buffer,
+      URL,
+      Request,
+      Response,
+      Headers,
+      globalThis.__moonNode,
+    );
+    if (!app || typeof app.fetch !== "function") {
+      throw new Error("Hono script must return a Hono instance (e.g. \`return app;\`)");
+    }
+    honoCache = { hash, app };
+    compiled = true;
+  }
+
+  const spec = req.req || {};
+  const method = String(spec.method || "GET").toUpperCase();
+  const reqPath = String(spec.path || "/");
+  const url = new URL(reqPath.startsWith("/") ? reqPath : "/" + reqPath, "http://moon-node.local");
+  const init = { method, headers: spec.headers || {} };
+  if (spec.body !== undefined && spec.body !== null && method !== "GET" && method !== "HEAD") {
+    init.body = typeof spec.body === "string" ? spec.body : JSON.stringify(spec.body);
+  }
+  const res = await honoCache.app.fetch(new Request(url, init));
+  const body = await res.text();
+  const headers = Object.fromEntries(res.headers.entries());
+  const innerMs = Number((performance.now() - t0).toFixed(2));
+  evalCount += 1;
+  return {
+    ok: true,
+    status: res.status,
+    headers,
+    body,
+    compiled,
+    innerMs,
+  };
+}
+
+async function handleVp(req) {
+  const t0 = performance.now();
+  const subcmd = String(req.subcmd || "check");
+  const code = String(req.code || "");
+  const safeName = path.basename(String(req.filename || "demo.js")).replace(/[^a-zA-Z0-9._-]/g, "_") || "demo.js";
+  const workDir = "/tmp/moon-node-vp";
+  fs.mkdirSync(workDir, { recursive: true });
+  const targetFile = path.join(workDir, safeName);
+  fs.writeFileSync(targetFile, code, "utf8");
+  evalCount += 1;
+
+  if (subcmd === "version") {
+    const out = spawnSync(process.execPath, [path.join(OPT_DIR, "vp.cjs"), "--version"], { encoding: "utf8" });
+    return {
+      ok: true,
+      subcmd,
+      exitCode: out.status ?? 0,
+      stdout: (out.stdout || "").trim(),
+      stderr: (out.stderr || "").trim(),
+      innerMs: Number((performance.now() - t0).toFixed(2)),
+    };
+  }
+
+  if (subcmd === "fmt") {
+    const oxfmt = getOxfmt();
+    const res = await oxfmt.format(
+      safeName,
+      code,
+      { semi: true },
+      async () => [],
+      async () => "",
+      async () => "",
+      async () => "",
+    );
+    const errors = (res.errors || []).map((e) => e.message || String(e));
+    const formatted = errors.length === 0 ? res.code : code;
+    const changed = formatted !== code;
+    return {
+      ok: errors.length === 0,
+      subcmd,
+      exitCode: errors.length === 0 ? 0 : 1,
+      formatted,
+      changed,
+      stdout: errors.length === 0
+        ? (changed ? "Formatted " + safeName + " via Rust oxfmt N-API." : safeName + " is already formatted.")
+        : "",
+      stderr: errors.join("\\n"),
+      innerMs: Number((performance.now() - t0).toFixed(2)),
+    };
+  }
+
+  if (subcmd === "lint") {
+    const out = spawnSync(process.execPath, [path.join(OPT_DIR, "vp.cjs"), "lint", targetFile], {
+      encoding: "utf8",
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    return {
+      ok: true,
+      subcmd,
+      exitCode: out.status ?? 0,
+      stdout: (out.stdout || "").trim(),
+      stderr: (out.stderr || "").trim(),
+      innerMs: Number((performance.now() - t0).toFixed(2)),
+    };
+  }
+
+  if (subcmd === "check") {
+    const oxfmt = getOxfmt();
+    const fmtRes = await oxfmt.format(
+      safeName,
+      code,
+      { semi: true },
+      async () => [],
+      async () => "",
+      async () => "",
+      async () => "",
+    );
+    const fmtChanged = fmtRes.code !== code;
+    const lintOut = spawnSync(process.execPath, [path.join(OPT_DIR, "vp.cjs"), "lint", targetFile], {
+      encoding: "utf8",
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    const fmtSummary = fmtChanged
+      ? "[oxfmt] Formatting differences detected (click 'vp fmt' to auto-format)."
+      : "[oxfmt] Formatting OK.";
+    const combinedStdout = [fmtSummary, "", "[oxlint]", (lintOut.stdout || "").trim()].join("\\n").trim();
+    const exitCode = (fmtChanged ? 1 : 0) || (lintOut.status ?? 0);
+    return {
+      ok: true,
+      subcmd,
+      exitCode,
+      formatted: fmtRes.code,
+      changed: fmtChanged,
+      stdout: combinedStdout,
+      stderr: (lintOut.stderr || "").trim(),
+      innerMs: Number((performance.now() - t0).toFixed(2)),
+    };
+  }
+
+  if (subcmd === "test") {
+    const out = spawnSync(process.execPath, ["--test", targetFile], {
+      encoding: "utf8",
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    return {
+      ok: true,
+      subcmd,
+      exitCode: out.status ?? 0,
+      stdout: (out.stdout || "").trim(),
+      stderr: (out.stderr || "").trim(),
+      innerMs: Number((performance.now() - t0).toFixed(2)),
+    };
+  }
+
+  throw new Error("Unsupported vp subcmd: " + subcmd);
+}
+
+async function handleRequest(rawLine) {
   const t0 = performance.now();
   let req;
   try {
@@ -320,6 +624,12 @@ function handleRequest(rawLine) {
   }
   if (op === "stats") {
     return { ok: true, pid: process.pid, node: process.version, evalCount, mem: process.memoryUsage() };
+  }
+  if (op === "hono") {
+    return handleHono(req);
+  }
+  if (op === "vp") {
+    return handleVp(req);
   }
   let code = req.code || "";
   if (op === "runFile") {
@@ -364,13 +674,13 @@ const server = net.createServer((socket) => {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (!line) continue;
-      let resp;
-      try {
-        resp = handleRequest(line);
-      } catch (err) {
-        resp = { ok: false, error: String(err && err.stack ? err.stack : err) };
-      }
-      socket.end(JSON.stringify(resp) + "\\n");
+      handleRequest(line)
+        .then((resp) => {
+          socket.end(JSON.stringify(resp) + "\\n");
+        })
+        .catch((err) => {
+          socket.end(JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err) }) + "\\n");
+        });
     }
   });
 });

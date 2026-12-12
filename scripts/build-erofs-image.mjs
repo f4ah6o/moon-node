@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Builds a read-only `moon-node.erofs` image (Alpine 3.24 + slim Alpine official nodejs +
-// /opt/moon-node/{node,accel.cjs,zygote.cjs}) using `mkfs.erofs -zlz4hc,9 -L kwroot` so
-// `node` stays on the read-only block device instead of consuming guest tmpfs RAM inside VM snapshots.
+// Hono + Rust N-API oxlint/oxfmt + /opt/moon-node/{node,accel.cjs,zygote.cjs,vp.cjs})
+// using `mkfs.erofs -zlz4hc,9 -L kwroot` so binaries stay on the read-only block device
+// instead of consuming guest tmpfs RAM inside VM snapshots.
 import { execFileSync } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { PRELOAD_ACCEL_SOURCE, ZYGOTE_SERVER_SOURCE } from "../src/runtime.mjs";
+import { PRELOAD_ACCEL_SOURCE, VP_CLI_SOURCE, ZYGOTE_SERVER_SOURCE } from "../src/runtime.mjs";
 import { prepareAlpineApkNode } from "./fetch-alpine-node.mjs";
+import { prepareDemoPackages } from "./fetch-demo-packages.mjs";
 import { prepareGuestNode, verifiedAlpineImage } from "./node-probe.mjs";
 
 const args = process.argv.slice(2);
@@ -78,8 +80,29 @@ try {
     await copyFile(libgccPath, join(optDir, "libgcc_s.so.1"));
   }
 
+  // Bake lightweight demo packages (Hono + Rust N-API oxlint/oxfmt) into read-only EROFS
+  const demoAssets = await prepareDemoPackages();
+  console.log(
+    `Injecting demo packages (${demoAssets.packages.map((p) => `${p.id}@${p.version}`).join(", ")}, ` +
+      `${(demoAssets.totalTgzBytes / 1048576).toFixed(2)} MiB tgz)`,
+  );
+  execFileSync("cp", ["-a", "--remove-destination", `${demoAssets.outDir}/.`, optDir], {
+    stdio: "inherit",
+  });
+  await rm(join(optDir, ".demo-pkgs-ready"), { force: true });
+
   await writeFile(join(optDir, "accel.cjs"), PRELOAD_ACCEL_SOURCE);
   await writeFile(join(optDir, "zygote.cjs"), ZYGOTE_SERVER_SOURCE);
+  await writeFile(join(optDir, "vp.cjs"), VP_CLI_SOURCE);
+  await chmod(join(optDir, "vp.cjs"), 0o755);
+
+  const localBin = join(rootDir, "usr", "local", "bin");
+  await mkdir(localBin, { recursive: true });
+  await writeFile(
+    join(localBin, "vp"),
+    "#!/bin/sh\nexec /opt/moon-node/node /opt/moon-node/vp.cjs \"$@\"\n",
+  );
+  await chmod(join(localBin, "vp"), 0o755);
 
   await mkdir(dirname(outPath), { recursive: true });
   console.log(`Packing read-only moon-node.erofs (lz4hc,9, --all-root, -L kwroot) -> ${outPath}`);
