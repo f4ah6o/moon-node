@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Real Alpine aarch64 Node.js hybrid probe & stripped Zygote VM snapshot builder.
+// Real Alpine aarch64 Node.js hybrid probe & Zygote VM snapshot builder.
 //
 // Usage:
-//   node scripts/node-probe.mjs [--no-strip] [--erofs PATH] [--json FILE] [--snapshot FILE]
+//   node scripts/node-probe.mjs [--source alpine-apk|unofficial] [--no-strip] [--erofs PATH] [--json FILE] [--snapshot FILE]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +20,7 @@ import {
   ZYGOTE_SERVER_SOURCE,
   createMoonNodeCommands,
 } from "../src/runtime.mjs";
+import { prepareAlpineApkNode } from "./fetch-alpine-node.mjs";
 import { stripElf64Le } from "./strip-elf.mjs";
 
 export const ALPINE_SHA256 = "dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a";
@@ -143,16 +144,21 @@ const WASM_SUM_BYTES = new Uint8Array([
 
 async function main() {
   const args = process.argv.slice(2);
+  let source = "alpine-apk";
   let strip = true;
   let customErofs = null;
   let snapshotOut = null;
   let jsonOut = null;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--no-strip") strip = false;
+    if (args[i] === "--source" && args[i + 1]) source = args[++i];
+    else if (args[i] === "--no-strip") strip = false;
     else if (args[i] === "--erofs" && args[i + 1]) customErofs = resolve(args[++i]);
     else if (args[i] === "--snapshot" && args[i + 1]) snapshotOut = resolve(args[++i]);
     else if (args[i] === "--json" && args[i + 1]) jsonOut = resolve(args[++i]);
-    else throw new Error("Usage: node scripts/node-probe.mjs [--no-strip] [--erofs PATH] [--json FILE] [--snapshot FILE]");
+    else throw new Error("Usage: node scripts/node-probe.mjs [--source alpine-apk|unofficial] [--no-strip] [--erofs PATH] [--json FILE] [--snapshot FILE]");
+  }
+  if (!["alpine-apk", "unofficial"].includes(source)) {
+    throw new Error(`Unknown --source '${source}'. Expected alpine-apk or unofficial.`);
   }
 
   const deadline = setTimeout(() => {
@@ -164,7 +170,7 @@ async function main() {
   try {
     const distro = customErofs || (await verifiedAlpineImage());
     const commands = createMoonNodeCommands();
-    const guestAssets = customErofs ? null : await prepareGuestNode({ strip });
+    let expectedVersion = NODE_VERSION;
 
     const tBoot0 = performance.now();
     vm = await createKernel({ distro, memoryMiB: 1024, commands });
@@ -177,14 +183,29 @@ async function main() {
     };
 
     if (!customErofs) {
-      const mnt = await vm.mount("/mnt/node", nodeFs(guestAssets.cacheDir), { readOnly: true });
-      ok(
-        await exec("/bin/sh", [
-          "-c",
-          `mkdir -p /opt/moon-node && cp /mnt/node/${guestAssets.nodeRelPath} /opt/moon-node/node && cp /mnt/node/usr/lib/libgcc_s.so.1 /opt/moon-node/libgcc_s.so.1 && chmod +x /opt/moon-node/node`,
-        ]),
-      );
-      await mnt.unmount();
+      if (source === "alpine-apk") {
+        const apkAssets = await prepareAlpineApkNode();
+        expectedVersion = apkAssets.nodeVersion;
+        const mnt = await vm.mount("/mnt/apk", nodeFs(apkAssets.rootfsDir), { readOnly: true });
+        ok(
+          await exec("/bin/sh", [
+            "-c",
+            "mkdir -p /opt/moon-node /usr/share && cp -a /mnt/apk/usr/bin/node /opt/moon-node/node && cp -a /mnt/apk/usr/lib/* /opt/moon-node/ && [ -d /mnt/apk/usr/share/icu ] && cp -a /mnt/apk/usr/share/icu /usr/share/icu || true",
+          ]),
+        );
+        await mnt.unmount();
+      } else {
+        const guestAssets = await prepareGuestNode({ strip });
+        const mnt = await vm.mount("/mnt/node", nodeFs(guestAssets.cacheDir), { readOnly: true });
+        ok(
+          await exec("/bin/sh", [
+            "-c",
+            `mkdir -p /opt/moon-node && cp /mnt/node/${guestAssets.nodeRelPath} /opt/moon-node/node && cp /mnt/node/usr/lib/libgcc_s.so.1 /opt/moon-node/libgcc_s.so.1 && chmod +x /opt/moon-node/node`,
+          ]),
+        );
+        await mnt.unmount();
+      }
+
       ok(
         await exec("/bin/sh", [
           "-c",
@@ -214,7 +235,7 @@ EOF`,
 
     const verCheck = await runRealNode("console.log(process.version)");
     assert.equal(verCheck.exitCode, 0, verCheck.stderr);
-    assert.equal(verCheck.stdout, NODE_VERSION);
+    assert.equal(verCheck.stdout, expectedVersion);
 
     const hybridCode = `
 const wasm = new Uint8Array(${JSON.stringify(Array.from(WASM_SUM_BYTES))});
@@ -262,7 +283,7 @@ cat /tmp/zygote.log >&2; exit 1`,
     };
 
     const zPing = await queryZygote(vm, { op: "ping" });
-    assert.equal(zPing.response.node, NODE_VERSION);
+    assert.equal(zPing.response.node, expectedVersion);
 
     const tSnap0 = performance.now();
     const snapState = await vm.snapshot({ stop: true });
@@ -294,9 +315,10 @@ cat /tmp/zygote.log >&2; exit 1`,
     const report = {
       env: {
         hostNode: process.version,
-        guestNode: `${NODE_VERSION} (linux-arm64-musl, stripped=${strip}, customErofs=${Boolean(customErofs)})`,
+        guestNode: `${expectedVersion} (source=${source}, stripped=${strip}, customErofs=${Boolean(customErofs)})`,
       },
       vmBootMs,
+      coldEvalMs: verCheck.wallMs,
       hybridOffload: {
         wasmFirstExecMs: hybridParsed.w1.execMs,
         wasmCachedExecMs: hybridParsed.w2.execMs,
