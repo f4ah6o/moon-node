@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Builds a read-only `moon-node.erofs` image (Alpine 3.24 + slim Alpine official nodejs +
-// /opt/moon-node/{node,accel.cjs,zygote.cjs}) using `erofs-utils` (`fsck.erofs` +
-// `mkfs.erofs -zlz4hc,9`) so `node` stays on the read-only block device instead of
-// consuming guest tmpfs RAM inside VM snapshots.
+// /opt/moon-node/{node,accel.cjs,zygote.cjs}) using `mkfs.erofs -zlz4hc,9` so `node` stays
+// on the read-only block device instead of consuming guest tmpfs RAM inside VM snapshots.
 import { execFileSync } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -19,14 +18,42 @@ for (let i = 0; i < args.length; i++) {
   else if (!args[i].startsWith("-")) outPath = resolve(args[i]);
 }
 
+async function extractBaseErofs(alpineErofs, rootDir, workDir) {
+  // Prefer kernel loopback EROFS mount when available: erofs-utils 1.7.1 `fsck.erofs --extract`
+  // fails on packed-inode images (`failed to verify packed file`).
+  const mntDir = join(workDir, "mnt");
+  await mkdir(mntDir, { recursive: true });
+  await mkdir(rootDir, { recursive: true });
+  let mounted = false;
+  try {
+    execFileSync("sudo", ["mount", "-t", "erofs", "-o", "loop,ro", alpineErofs, mntDir], {
+      stdio: "inherit",
+    });
+    mounted = true;
+    execFileSync("sudo", ["cp", "-a", `${mntDir}/.`, rootDir], { stdio: "inherit" });
+    const uid = process.getuid();
+    const gid = process.getgid();
+    execFileSync("sudo", ["chown", "-R", `${uid}:${gid}`, rootDir], { stdio: "inherit" });
+    execFileSync("chmod", ["-R", "u+w", rootDir], { stdio: "inherit" });
+  } catch (err) {
+    if (mounted) throw err;
+    console.warn("Loopback EROFS mount unavailable; falling back to fsck.erofs --extract");
+    execFileSync("fsck.erofs", [`--extract=${rootDir}`, "--overwrite", "--no-preserve", alpineErofs], {
+      stdio: "inherit",
+    });
+  } finally {
+    if (mounted) {
+      execFileSync("sudo", ["umount", mntDir], { stdio: "inherit" });
+    }
+  }
+}
+
 const alpineErofs = await verifiedAlpineImage();
 const work = await mkdtemp(join(tmpdir(), "moon-node-erofs-"));
 const rootDir = join(work, "rootfs");
 try {
   console.log(`Extracting base Alpine EROFS -> ${rootDir}`);
-  execFileSync("fsck.erofs", [`--extract=${rootDir}`, "--overwrite", "--no-preserve", alpineErofs], {
-    stdio: "inherit",
-  });
+  await extractBaseErofs(alpineErofs, rootDir, work);
 
   const optDir = join(rootDir, "opt", "moon-node");
   await mkdir(optDir, { recursive: true });
