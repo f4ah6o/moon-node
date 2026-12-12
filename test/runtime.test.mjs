@@ -143,6 +143,7 @@ test("guest Zygote, preload, and vp CLI scripts are valid CommonJS syntax", () =
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", ZYGOTE_SERVER_SOURCE));
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", PRELOAD_ACCEL_SOURCE));
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", VP_CLI_SOURCE));
+  assert.match(ZYGOTE_SERVER_SOURCE, /allowHalfOpen:\s*true/);
 });
 
 test("DEMO_PACKAGES lists Hono and Rust N-API oxlint/oxfmt packages", () => {

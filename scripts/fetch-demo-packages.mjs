@@ -68,12 +68,12 @@ export async function prepareDemoPackages({
         await downloadFile(pkg.url, tgzPath);
       }
       if (pkg.id === "hono") {
-        execFileSync("tar", ["-xzf", tgzPath, "--strip-components=1", "-C", join(outDir, "node_modules", "hono")]);
+        execFileSync("tar", ["-xzmf", tgzPath, "--strip-components=1", "-C", join(outDir, "node_modules", "hono")]);
       } else {
         const tmpDir = join(cacheDir, `.extract-${pkg.id}`);
         await rm(tmpDir, { recursive: true, force: true });
         await mkdir(tmpDir, { recursive: true });
-        execFileSync("tar", ["-xzf", tgzPath, "--strip-components=1", "-C", tmpDir]);
+        execFileSync("tar", ["-xzmf", tgzPath, "--strip-components=1", "-C", tmpDir]);
         const nodeFile = `${pkg.id}.linux-arm64-musl.node`;
         await copyFile(join(tmpDir, nodeFile), join(outDir, nodeFile));
         await rm(tmpDir, { recursive: true, force: true });
