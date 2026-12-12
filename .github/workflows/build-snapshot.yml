@@ -30,6 +30,15 @@ jobs:
           gzip -k -6 dist/node-zygote.snap
           ls -lh dist/
           cat dist/report.json
+          {
+            echo "## moon-node EROFS & Zygote Snapshot"
+            echo '```'
+            ls -lh dist/
+            echo '```'
+            echo '```json'
+            cat dist/report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: moon-node-erofs-and-zygote-snapshot
