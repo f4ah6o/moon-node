@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds a read-only `moon-node.erofs` image (Alpine 3.24 + slim Alpine official nodejs +
-// /opt/moon-node/{node,accel.cjs,zygote.cjs}) using `mkfs.erofs -zlz4hc,9` so `node` stays
-// on the read-only block device instead of consuming guest tmpfs RAM inside VM snapshots.
+// /opt/moon-node/{node,accel.cjs,zygote.cjs}) using `mkfs.erofs -zlz4hc,9 -L kwroot` so
+// `node` stays on the read-only block device instead of consuming guest tmpfs RAM inside VM snapshots.
 import { execFileSync } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -82,8 +82,10 @@ try {
   await writeFile(join(optDir, "zygote.cjs"), ZYGOTE_SERVER_SOURCE);
 
   await mkdir(dirname(outPath), { recursive: true });
-  console.log(`Packing read-only moon-node.erofs (lz4hc,9, --all-root) -> ${outPath}`);
-  execFileSync("mkfs.erofs", ["-zlz4hc,9", "--all-root", outPath, rootDir], { stdio: "inherit" });
+  console.log(`Packing read-only moon-node.erofs (lz4hc,9, --all-root, -L kwroot) -> ${outPath}`);
+  execFileSync("mkfs.erofs", ["-zlz4hc,9", "--all-root", "-L", "kwroot", outPath, rootDir], {
+    stdio: "inherit",
+  });
 
   const st = await stat(outPath);
   console.log(`Built ${outPath} (${(st.size / 1048576).toFixed(2)} MiB)`);
