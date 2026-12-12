@@ -8,6 +8,7 @@ import {
   evalHostJs,
   selectKernelEngine,
 } from "../src/runtime.mjs";
+import { parseApkIndex, resolveClosure } from "../scripts/fetch-alpine-node.mjs";
 import { stripElf64Le } from "../scripts/strip-elf.mjs";
 
 function streamOf(bytes) {
@@ -76,19 +77,18 @@ test("createMoonNodeCommands wires eval, crypto, zlib, and cached wasm commands"
 });
 
 test("stripElf64Le truncates trailing debug/symbol sections beyond PT_LOAD", () => {
-  // Synthetic 64-bit LE ELF: 64B header + 56B 1x PT_LOAD (offset=0, filesz=256) + 128B trailing debug data
   const buf = new Uint8Array(384);
   buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
   const dv = new DataView(buf.buffer);
-  dv.setBigUint64(32, 64n, true);  // e_phoff = 64
-  dv.setBigUint64(40, 256n, true); // e_shoff = 256
-  dv.setUint16(54, 56, true);      // e_phentsize = 56
-  dv.setUint16(56, 1, true);       // e_phnum = 1
-  dv.setUint16(58, 64, true);      // e_shentsize = 64
-  dv.setUint16(60, 2, true);       // e_shnum = 2
-  dv.setUint32(64, 1, true);       // p_type = PT_LOAD
-  dv.setBigUint64(72, 0n, true);   // p_offset = 0
-  dv.setBigUint64(96, 256n, true); // p_filesz = 256
+  dv.setBigUint64(32, 64n, true);
+  dv.setBigUint64(40, 256n, true);
+  dv.setUint16(54, 56, true);
+  dv.setUint16(56, 1, true);
+  dv.setUint16(58, 64, true);
+  dv.setUint16(60, 2, true);
+  dv.setUint32(64, 1, true);
+  dv.setBigUint64(72, 0n, true);
+  dv.setBigUint64(96, 256n, true);
 
   const res = stripElf64Le(buf);
   assert.equal(res.originalSize, 384);
@@ -97,6 +97,43 @@ test("stripElf64Le truncates trailing debug/symbol sections beyond PT_LOAD", () 
   const outDv = new DataView(res.bytes.buffer, res.bytes.byteOffset, res.bytes.byteLength);
   assert.equal(outDv.getBigUint64(40, true), 0n);
   assert.equal(outDv.getUint16(60, true), 0);
+});
+
+test("parseApkIndex & resolveClosure resolve minimal transitive deps and skip base packages", () => {
+  const sample = [
+    "P:nodejs",
+    "V:24.24.0-r0",
+    "S:18000000",
+    "I:49000000",
+    "D:so:libc.musl-aarch64.so.1 so:libstdc++.so.6 !conflict-pkg",
+    "",
+    "P:musl",
+    "V:1.2.5-r0",
+    "S:400000",
+    "I:600000",
+    "p:so:libc.musl-aarch64.so.1=1",
+    "",
+    "P:libstdc++",
+    "V:15.2.0-r5",
+    "S:900000",
+    "I:2800000",
+    "p:so:libstdc++.so.6=6.0.34",
+    "D:so:libgcc_s.so.1",
+    "",
+    "P:libgcc",
+    "V:15.2.0-r5",
+    "S:60000",
+    "I:130000",
+    "p:so:libgcc_s.so.1=1",
+    "",
+  ].join("\n");
+
+  const idx = parseApkIndex(sample);
+  const closure = resolveClosure(idx, "nodejs");
+  assert.deepEqual(
+    closure.map((p) => p.name),
+    ["nodejs", "libstdc++", "libgcc"],
+  );
 });
 
 test("guest Zygote and preload scripts are valid CommonJS syntax", () => {

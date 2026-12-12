@@ -1,19 +1,25 @@
 #!/usr/bin/env node
-// Builds a read-only `moon-node.erofs` image (Alpine 3.24 + stripped aarch64 Node.js +
-// libgcc_s.so.1 + /opt/moon-node/{accel.cjs,zygote.cjs}) using `erofs-utils`
-// (`fsck.erofs` + `mkfs.erofs -zlz4hc,9`) so `node` stays on the read-only block
-// device instead of consuming guest tmpfs RAM inside VM snapshots.
+// Builds a read-only `moon-node.erofs` image (Alpine 3.24 + slim Alpine official nodejs +
+// /opt/moon-node/{node,accel.cjs,zygote.cjs}) using `erofs-utils` (`fsck.erofs` +
+// `mkfs.erofs -zlz4hc,9`) so `node` stays on the read-only block device instead of
+// consuming guest tmpfs RAM inside VM snapshots.
 import { execFileSync } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { PRELOAD_ACCEL_SOURCE, ZYGOTE_SERVER_SOURCE } from "../src/runtime.mjs";
+import { prepareAlpineApkNode } from "./fetch-alpine-node.mjs";
 import { prepareGuestNode, verifiedAlpineImage } from "./node-probe.mjs";
 
-const outPath = resolve(process.argv[2] || "dist/moon-node.erofs");
-const alpineErofs = await verifiedAlpineImage();
-const { nodePath, libgccPath } = await prepareGuestNode({ strip: true });
+const args = process.argv.slice(2);
+let source = "alpine-apk";
+let outPath = resolve("dist/moon-node.erofs");
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--source" && args[i + 1]) source = args[++i];
+  else if (!args[i].startsWith("-")) outPath = resolve(args[i]);
+}
 
+const alpineErofs = await verifiedAlpineImage();
 const work = await mkdtemp(join(tmpdir(), "moon-node-erofs-"));
 const rootDir = join(work, "rootfs");
 try {
@@ -23,9 +29,28 @@ try {
 
   const optDir = join(rootDir, "opt", "moon-node");
   await mkdir(optDir, { recursive: true });
-  await copyFile(nodePath, join(optDir, "node"));
-  await chmod(join(optDir, "node"), 0o755);
-  await copyFile(libgccPath, join(optDir, "libgcc_s.so.1"));
+
+  if (source === "alpine-apk") {
+    const apkAssets = await prepareAlpineApkNode();
+    console.log(
+      `Injecting Alpine official ${apkAssets.nodeVersion} (${apkAssets.packages.length} pkgs, ` +
+        `${(apkAssets.totalInstalledBytes / 1048576).toFixed(2)} MiB installed)`,
+    );
+    await cp(apkAssets.rootfsDir, rootDir, {
+      recursive: true,
+      force: true,
+      filter: (src) => !src.endsWith(".moon-node-ready"),
+    });
+    // Also expose /opt/moon-node/node pointing to /usr/bin/node for uniform launch paths
+    await copyFile(join(rootDir, "usr", "bin", "node"), join(optDir, "node"));
+    await chmod(join(optDir, "node"), 0o755);
+  } else {
+    const { nodePath, libgccPath } = await prepareGuestNode({ strip: true });
+    await copyFile(nodePath, join(optDir, "node"));
+    await chmod(join(optDir, "node"), 0o755);
+    await copyFile(libgccPath, join(optDir, "libgcc_s.so.1"));
+  }
+
   await writeFile(join(optDir, "accel.cjs"), PRELOAD_ACCEL_SOURCE);
   await writeFile(join(optDir, "zygote.cjs"), ZYGOTE_SERVER_SOURCE);
 
