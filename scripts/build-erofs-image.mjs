@@ -4,7 +4,7 @@
 // `mkfs.erofs -zlz4hc,9`) so `node` stays on the read-only block device instead of
 // consuming guest tmpfs RAM inside VM snapshots.
 import { execFileSync } from "node:child_process";
-import { chmod, copyFile, cp, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { PRELOAD_ACCEL_SOURCE, ZYGOTE_SERVER_SOURCE } from "../src/runtime.mjs";
@@ -23,9 +23,10 @@ const alpineErofs = await verifiedAlpineImage();
 const work = await mkdtemp(join(tmpdir(), "moon-node-erofs-"));
 const rootDir = join(work, "rootfs");
 try {
-  await mkdir(rootDir, { recursive: true });
   console.log(`Extracting base Alpine EROFS -> ${rootDir}`);
-  execFileSync("fsck.erofs", [`--extract=${rootDir}`, alpineErofs], { stdio: "inherit" });
+  execFileSync("fsck.erofs", [`--extract=${rootDir}`, "--overwrite", "--no-preserve", alpineErofs], {
+    stdio: "inherit",
+  });
 
   const optDir = join(rootDir, "opt", "moon-node");
   await mkdir(optDir, { recursive: true });
@@ -36,12 +37,10 @@ try {
       `Injecting Alpine official ${apkAssets.nodeVersion} (${apkAssets.packages.length} pkgs, ` +
         `${(apkAssets.totalInstalledBytes / 1048576).toFixed(2)} MiB installed)`,
     );
-    await cp(apkAssets.rootfsDir, rootDir, {
-      recursive: true,
-      force: true,
-      verbatimSymlinks: true,
-      filter: (src) => !src.endsWith(".moon-node-ready"),
+    execFileSync("cp", ["-a", "--remove-destination", `${apkAssets.rootfsDir}/.`, rootDir], {
+      stdio: "inherit",
     });
+    await rm(join(rootDir, ".moon-node-ready"), { force: true });
     // Symlink /opt/moon-node/node -> /usr/bin/node to avoid duplicating the 47 MiB binary
     await rm(join(optDir, "node"), { force: true });
     await symlink("/usr/bin/node", join(optDir, "node"));
