@@ -2,6 +2,12 @@ name: Build moon-node EROFS & Zygote Snapshot
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - ".github/workflows/build-snapshot.yml"
 
 jobs:
   build-snapshot:
@@ -15,7 +21,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends erofs-utils
       - name: Install dependencies
         run: npm install
-      - name: Build stripped moon-node.erofs
+      - name: Build slim Alpine moon-node.erofs
         run: node scripts/build-erofs-image.mjs dist/moon-node.erofs
       - name: Build & verify Zygote VM snapshot on moon-node.erofs
         run: node scripts/node-probe.mjs --erofs dist/moon-node.erofs --snapshot dist/node-zygote.snap --json dist/report.json

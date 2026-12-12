@@ -4,7 +4,7 @@
 // `mkfs.erofs -zlz4hc,9`) so `node` stays on the read-only block device instead of
 // consuming guest tmpfs RAM inside VM snapshots.
 import { execFileSync } from "node:child_process";
-import { chmod, copyFile, cp, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { PRELOAD_ACCEL_SOURCE, ZYGOTE_SERVER_SOURCE } from "../src/runtime.mjs";
@@ -39,11 +39,12 @@ try {
     await cp(apkAssets.rootfsDir, rootDir, {
       recursive: true,
       force: true,
+      verbatimSymlinks: true,
       filter: (src) => !src.endsWith(".moon-node-ready"),
     });
-    // Also expose /opt/moon-node/node pointing to /usr/bin/node for uniform launch paths
-    await copyFile(join(rootDir, "usr", "bin", "node"), join(optDir, "node"));
-    await chmod(join(optDir, "node"), 0o755);
+    // Symlink /opt/moon-node/node -> /usr/bin/node to avoid duplicating the 47 MiB binary
+    await rm(join(optDir, "node"), { force: true });
+    await symlink("/usr/bin/node", join(optDir, "node"));
   } else {
     const { nodePath, libgccPath } = await prepareGuestNode({ strip: true });
     await copyFile(nodePath, join(optDir, "node"));
@@ -55,8 +56,8 @@ try {
   await writeFile(join(optDir, "zygote.cjs"), ZYGOTE_SERVER_SOURCE);
 
   await mkdir(dirname(outPath), { recursive: true });
-  console.log(`Packing read-only moon-node.erofs (lz4hc,9) -> ${outPath}`);
-  execFileSync("mkfs.erofs", ["-zlz4hc,9", outPath, rootDir], { stdio: "inherit" });
+  console.log(`Packing read-only moon-node.erofs (lz4hc,9, --all-root) -> ${outPath}`);
+  execFileSync("mkfs.erofs", ["-zlz4hc,9", "--all-root", outPath, rootDir], { stdio: "inherit" });
 
   const st = await stat(outPath);
   console.log(`Built ${outPath} (${(st.size / 1048576).toFixed(2)} MiB)`);
