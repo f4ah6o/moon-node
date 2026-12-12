@@ -7,14 +7,21 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { createKernel, decodeSnapshot, encodeSnapshot, fetchDistro, nodeFs } from "unkernel/node";
+import {
+  createKernel,
+  decodeSnapshot,
+  encodeSnapshot,
+  fetchDistro,
+  nodeFs,
+  openDistroDisk,
+} from "unkernel/node";
 import {
   PRELOAD_ACCEL_SOURCE,
   ZYGOTE_SERVER_SOURCE,
@@ -168,12 +175,21 @@ async function main() {
 
   let vm;
   try {
-    const distro = customErofs || (await verifiedAlpineImage());
+    let erofsSha256 = null;
+    let erofsMiB = null;
+    const openDistro = async () => {
+      if (customErofs) {
+        erofsSha256 ??= await sha256File(customErofs);
+        erofsMiB ??= Number(((await stat(customErofs)).size / 1048576).toFixed(2));
+        return openDistroDisk(customErofs, { sha256: erofsSha256 });
+      }
+      return verifiedAlpineImage();
+    };
     const commands = createMoonNodeCommands();
     let expectedVersion = NODE_VERSION;
 
     const tBoot0 = performance.now();
-    vm = await createKernel({ distro, memoryMiB: 1024, commands });
+    vm = await createKernel({ distro: await openDistro(), memoryMiB: 1024, commands });
     const vmBootMs = Number((performance.now() - tBoot0).toFixed(1));
 
     const exec = (cmd, argv = []) => vm.exec(cmd, argv, { user: "root" });
@@ -293,7 +309,7 @@ cat /tmp/zygote.log >&2; exit 1`,
     const snapGzipMiB = Number((gzipSync(snapBytes, { level: 6 }).byteLength / 1048576).toFixed(2));
 
     const tRest0 = performance.now();
-    vm = await createKernel({ distro, restore: decodeSnapshot(snapBytes), commands });
+    vm = await createKernel({ distro: await openDistro(), restore: decodeSnapshot(snapBytes), commands });
     const snapRestoreMs = Number((performance.now() - tRest0).toFixed(1));
 
     const postEval = await queryZygote(vm, { op: "eval", code: "20 + 22" });
@@ -316,6 +332,7 @@ cat /tmp/zygote.log >&2; exit 1`,
       env: {
         hostNode: process.version,
         guestNode: `${expectedVersion} (source=${source}, stripped=${strip}, customErofs=${Boolean(customErofs)})`,
+        ...(erofsSha256 ? { erofsSha256, erofsMiB } : {}),
       },
       vmBootMs,
       coldEvalMs: verCheck.wallMs,

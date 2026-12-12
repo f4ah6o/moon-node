@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   PRELOAD_ACCEL_SOURCE,
@@ -139,4 +140,14 @@ test("parseApkIndex & resolveClosure resolve minimal transitive deps and skip ba
 test("guest Zygote and preload scripts are valid CommonJS syntax", () => {
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", ZYGOTE_SERVER_SOURCE));
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", PRELOAD_ACCEL_SOURCE));
+});
+
+test("browser playground assets reference app.mjs, runtime.mjs, and coi-serviceworker.js", async () => {
+  const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const app = await readFile(new URL("../web/app.mjs", import.meta.url), "utf8");
+  const sw = await readFile(new URL("../web/coi-serviceworker.js", import.meta.url), "utf8");
+  assert.match(html, /src="\.\/app\.mjs"/);
+  assert.match(app, /openDistroDisk\("\.\/assets\/moon-node\.erofs"/);
+  assert.match(app, /coi-serviceworker\.js/);
+  assert.match(sw, /Cross-Origin-Embedder-Policy/);
 });

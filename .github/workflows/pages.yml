@@ -1,0 +1,67 @@
+name: Deploy moon-node Browser Demo to GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "src/**"
+      - "scripts/**"
+      - ".github/workflows/pages.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install erofs-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install dependencies
+        run: npm install
+      - name: Run unit tests
+        run: npm test
+      - name: Build slim Alpine moon-node.erofs
+        run: node scripts/build-erofs-image.mjs dist/moon-node.erofs
+      - name: Build & verify Zygote VM snapshot on moon-node.erofs
+        run: node scripts/node-probe.mjs --erofs dist/moon-node.erofs --snapshot dist/node-zygote.snap --json dist/report.json
+      - name: Compress snapshot & stage Pages bundle
+        run: |
+          gzip -k -6 dist/node-zygote.snap
+          node scripts/stage-pages.mjs
+          {
+            echo "## moon-node GitHub Pages Bundle"
+            echo '```'
+            ls -lh dist/site/assets/
+            echo '```'
+            echo '```json'
+            cat dist/report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/site
+
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
