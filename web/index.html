@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>moon-node — Real Node.js v24 in the Browser</title>
+    <title>moon-node — Real Node.js v24 + Hono + SQLite + Rust vp in the Browser</title>
     <style>
       :root {
         --bg: #0b0f14;
@@ -29,7 +29,7 @@
       }
       header {
         border-bottom: 1px solid var(--border);
-        padding: 18px 24px;
+        padding: 16px 24px;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -40,7 +40,7 @@
       .title-wrap {
         display: flex;
         align-items: baseline;
-        gap: 12px;
+        gap: 10px;
         flex-wrap: wrap;
       }
       h1 {
@@ -61,11 +61,11 @@
       .badge.ok { color: var(--accent); border-color: rgba(63, 185, 80, 0.4); }
       .badge.warn { color: var(--warn); border-color: rgba(210, 153, 34, 0.4); }
       main {
-        max-width: 1120px;
+        max-width: 1240px;
         margin: 0 auto;
-        padding: 20px 24px 48px;
+        padding: 18px 24px 48px;
         display: grid;
-        gap: 16px;
+        gap: 14px;
       }
       .metrics {
         display: grid;
@@ -76,23 +76,23 @@
         background: var(--panel);
         border: 1px solid var(--border);
         border-radius: 10px;
-        padding: 12px 14px;
+        padding: 11px 14px;
       }
       .metric .label {
-        font-size: 0.75rem;
+        font-size: 0.74rem;
         color: var(--muted);
       }
       .metric .val {
         font-family: var(--mono);
-        font-size: 1.05rem;
+        font-size: 1rem;
         font-weight: 600;
-        margin-top: 4px;
+        margin-top: 3px;
       }
       .card {
         background: var(--panel);
         border: 1px solid var(--border);
         border-radius: 12px;
-        padding: 16px;
+        padding: 14px 16px;
         display: grid;
         gap: 12px;
       }
@@ -102,15 +102,60 @@
         align-items: center;
         gap: 8px;
       }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 10px;
+      }
+      .tab-btn {
+        background: transparent;
+        border: 1px solid transparent;
+        color: var(--muted);
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-weight: 600;
+        font-size: 0.88rem;
+      }
+      .tab-btn.active {
+        background: var(--panel-alt);
+        border-color: var(--accent-2);
+        color: var(--text);
+      }
+      .tab-panel { display: none; gap: 12px; }
+      .tab-panel.active { display: grid; }
+      .split {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 14px;
+        align-items: start;
+      }
+      @media (max-width: 900px) {
+        .split { grid-template-columns: 1fr; }
+      }
+      .pane {
+        display: grid;
+        gap: 8px;
+      }
+      .pane-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.82rem;
+        color: var(--muted);
+        font-family: var(--mono);
+      }
       button {
         appearance: none;
         border: 1px solid var(--border);
         background: var(--panel-alt);
         color: var(--text);
         font-family: var(--sans);
-        font-size: 0.875rem;
+        font-size: 0.86rem;
         font-weight: 600;
-        padding: 8px 14px;
+        padding: 7px 13px;
         border-radius: 8px;
         cursor: pointer;
         transition: border-color 0.15s, background 0.15s;
@@ -135,9 +180,20 @@
         padding: 6px 10px;
         font-weight: 500;
       }
+      input[type="text"] {
+        flex: 1;
+        min-width: 140px;
+        background: #080c11;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 7px 10px;
+        font-family: var(--mono);
+        font-size: 0.83rem;
+      }
       textarea {
         width: 100%;
-        min-height: 220px;
+        min-height: 360px;
         resize: vertical;
         background: #080c11;
         color: var(--text);
@@ -145,8 +201,38 @@
         border-radius: 8px;
         padding: 12px;
         font-family: var(--mono);
-        font-size: 0.875rem;
+        font-size: 0.82rem;
         line-height: 1.5;
+      }
+      .browser-frame {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+        background: #080c11;
+        display: grid;
+      }
+      .browser-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 10px;
+        background: var(--panel-alt);
+        border-bottom: 1px solid var(--border);
+      }
+      .browser-pill {
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        color: var(--accent);
+        background: rgba(63, 185, 80, 0.12);
+        border: 1px solid rgba(63, 185, 80, 0.35);
+        padding: 3px 7px;
+        border-radius: 6px;
+      }
+      iframe#hono-preview {
+        width: 100%;
+        height: 360px;
+        border: 0;
+        background: #ffffff;
       }
       pre {
         margin: 0;
@@ -155,16 +241,20 @@
         border-radius: 8px;
         padding: 12px;
         font-family: var(--mono);
-        font-size: 0.83rem;
+        font-size: 0.81rem;
         white-space: pre-wrap;
         word-break: break-word;
-        min-height: 140px;
+        min-height: 120px;
         max-height: 360px;
         overflow-y: auto;
       }
+      pre.compact {
+        min-height: 84px;
+        max-height: 150px;
+      }
       .status {
         font-family: var(--mono);
-        font-size: 0.82rem;
+        font-size: 0.81rem;
         color: var(--muted);
       }
       .status.ok { color: var(--accent); }
@@ -178,7 +268,7 @@
       <div class="title-wrap">
         <h1>moon-node</h1>
         <span class="badge">Alpine 3.24 aarch64 Node.js v24</span>
-        <span class="badge">Zygote Snapshot + AF_VSOCK Offload</span>
+        <span class="badge">Hono + node:sqlite + Rust oxlint/oxfmt</span>
         <span id="engine-badge" class="badge">Detecting engine…</span>
       </div>
       <div class="row">
@@ -197,7 +287,7 @@
           <div class="val" id="m-boot">—</div>
         </div>
         <div class="metric">
-          <div class="label">Last Eval (wall)</div>
+          <div class="label">Last Guest Op</div>
           <div class="val" id="m-eval">—</div>
         </div>
         <div class="metric">
@@ -211,25 +301,95 @@
           <button id="btn-restore" class="primary">Instant Boot (Zygote Snapshot)</button>
           <button id="btn-cold">Cold Boot (EROFS)</button>
           <button id="btn-host">Host-Only Tier 1/2</button>
-          <span id="status-line" class="status">Ready. Click Instant Boot to restore real Node.js v24.</span>
+          <span id="status-line" class="status">Click Instant Boot to restore Alpine Node.js v24 and launch the live demos.</span>
         </div>
       </section>
 
       <section class="card">
-        <div class="row">
-          <span class="status">Presets:</span>
-          <button class="preset" data-preset="node">Real Node.js (Zygote)</button>
-          <button class="preset" data-preset="tier1">Tier 1: Host JS / Crypto / Zlib</button>
-          <button class="preset" data-preset="tier2">Tier 2: Host Wasm Bypass</button>
-          <button class="preset" data-preset="bench">Guest JIT vs Host Sieve</button>
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="hono" role="tab">1. Hono + SQLite Live App</button>
+          <button class="tab-btn" data-tab="vp" role="tab">2. vp Toolchain (Rust oxfmt / oxlint / test)</button>
+          <button class="tab-btn" data-tab="repl" role="tab">3. Node.js &amp; Hybrid Offload REPL</button>
         </div>
-        <textarea id="code-editor" spellcheck="false"></textarea>
-        <div class="row">
-          <button id="btn-run" class="primary" disabled>Run in moon-node</button>
-          <button id="btn-clear">Clear Output</button>
-          <span id="run-hint" class="status">Boot a runtime first (Ctrl/Cmd + Enter to run).</span>
+
+        <!-- Tab 1: Hono + node:sqlite Live Preview -->
+        <div id="tab-hono" class="tab-panel active">
+          <div class="row">
+            <button id="btn-hono-run" class="primary" disabled>Run / Reload App</button>
+            <button id="btn-hono-reset" disabled>Reset SQLite DB</button>
+            <span id="hono-hint" class="status">Runs Hono 5 + Node 24 built-in node:sqlite inside Alpine Linux in your browser.</span>
+          </div>
+          <div class="split">
+            <div class="pane">
+              <div class="pane-header">
+                <span>server.js (Hono + node:sqlite)</span>
+                <span>returns Hono app</span>
+              </div>
+              <textarea id="hono-editor" spellcheck="false"></textarea>
+            </div>
+            <div class="pane">
+              <div class="pane-header">
+                <span>Live Preview (Real Guest HTTP via app.fetch)</span>
+                <span id="hono-timing">—</span>
+              </div>
+              <div class="browser-frame">
+                <div class="browser-bar">
+                  <span class="browser-pill">GET</span>
+                  <input id="hono-path" type="text" value="/" aria-label="Request path" />
+                  <button id="btn-hono-go" disabled>Go</button>
+                </div>
+                <iframe id="hono-preview" sandbox="allow-scripts" title="Hono Live Preview"></iframe>
+              </div>
+              <pre id="hono-log" class="compact">Boot moon-node to start the live Hono + SQLite server.</pre>
+            </div>
+          </div>
         </div>
-        <pre id="output"></pre>
+
+        <!-- Tab 2: vp (Vite+ compatible Rust oxfmt / oxlint / node --test) -->
+        <div id="tab-vp" class="tab-panel">
+          <div class="row">
+            <button class="primary vp-action" data-vp="fmt" disabled>vp fmt (Rust oxfmt)</button>
+            <button class="vp-action" data-vp="lint" disabled>vp lint (Rust oxlint)</button>
+            <button class="vp-action" data-vp="check" disabled>vp check</button>
+            <button class="vp-action" data-vp="test" disabled>vp test (node --test)</button>
+            <button id="btn-vp-reset">Reset Sample</button>
+            <span id="vp-timing" class="status">Native linux-arm64-musl Rust N-API addons baked into EROFS.</span>
+          </div>
+          <div class="split">
+            <div class="pane">
+              <div class="pane-header">
+                <span>demo.js</span>
+                <span>Edit code &amp; run vp commands</span>
+              </div>
+              <textarea id="vp-editor" spellcheck="false"></textarea>
+            </div>
+            <div class="pane">
+              <div class="pane-header">
+                <span>vp Terminal Output</span>
+                <span id="vp-exit">—</span>
+              </div>
+              <pre id="vp-output" style="min-height: 360px;">Boot moon-node, then run vp fmt, vp lint, vp check, or vp test.</pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Node.js / Hybrid Offload REPL -->
+        <div id="tab-repl" class="tab-panel">
+          <div class="row">
+            <span class="status">Presets:</span>
+            <button class="preset" data-preset="node">Real Node.js (Zygote)</button>
+            <button class="preset" data-preset="tier1">Tier 1: Host JS / Crypto / Zlib</button>
+            <button class="preset" data-preset="tier2">Tier 2: Host Wasm Bypass</button>
+            <button class="preset" data-preset="bench">Guest JIT vs Host Sieve</button>
+          </div>
+          <textarea id="code-editor" style="min-height: 220px;" spellcheck="false"></textarea>
+          <div class="row">
+            <button id="btn-run" class="primary" disabled>Run in moon-node</button>
+            <button id="btn-clear">Clear Output</button>
+            <span id="run-hint" class="status">Boot a runtime first (Ctrl/Cmd + Enter to run).</span>
+          </div>
+          <pre id="output"></pre>
+        </div>
       </section>
     </main>
 

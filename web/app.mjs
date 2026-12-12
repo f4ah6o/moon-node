@@ -18,6 +18,145 @@ const WASM_SUM_BYTES = [
   0x0b,
 ];
 
+const DEFAULT_HONO_CODE = `// Real Hono 5 + Node.js 24 built-in node:sqlite running inside Alpine Linux
+const os = require("node:os");
+const app = new Hono();
+const db = new DatabaseSync(":memory:");
+
+db.exec(\`
+  CREATE TABLE IF NOT EXISTS todos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0
+  )
+\`);
+
+if (db.prepare("SELECT COUNT(*) AS c FROM todos").get().c === 0) {
+  const ins = db.prepare("INSERT INTO todos (title, done) VALUES (?, ?)");
+  ins.run("Boot Alpine 3.24 + Node.js v24 in browser", 1);
+  ins.run("Serve Hono + node:sqlite live preview", 0);
+  ins.run("Run Rust oxfmt & oxlint N-API addons", 0);
+}
+
+app.get("/api/todos", (c) => {
+  const items = db.prepare("SELECT id, title, done FROM todos ORDER BY id DESC").all();
+  return c.json({ node: process.version, arch: process.arch, kernel: os.release(), items });
+});
+
+app.post("/api/todos", async (c) => {
+  const body = await c.req.json();
+  const title = String(body.title || "").trim();
+  if (!title) return c.json({ error: "title required" }, 400);
+  const info = db.prepare("INSERT INTO todos (title) VALUES (?)").run(title);
+  return c.json({ id: Number(info.lastInsertRowid), title, done: 0 }, 201);
+});
+
+app.post("/api/todos/:id/toggle", (c) => {
+  const id = Number(c.req.param("id"));
+  db.prepare("UPDATE todos SET done = CASE WHEN done = 1 THEN 0 ELSE 1 END WHERE id = ?").run(id);
+  return c.json({ ok: true });
+});
+
+app.delete("/api/todos/:id", (c) => {
+  const id = Number(c.req.param("id"));
+  db.prepare("DELETE FROM todos WHERE id = ?").run(id);
+  return c.json({ ok: true });
+});
+
+app.get("/", (c) => {
+  return c.html(\`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 18px; background: #f6f8fa; color: #1f2328; }
+  .box { max-width: 520px; margin: 0 auto; background: #fff; border: 1px solid #d0d7de; border-radius: 12px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.04); }
+  h2 { margin: 0 0 4px; font-size: 1.1rem; }
+  .meta { font-size: 0.78rem; color: #57606a; font-family: ui-monospace, monospace; margin-bottom: 12px; }
+  form { display: flex; gap: 6px; margin-bottom: 12px; }
+  input { flex: 1; padding: 7px 10px; border: 1px solid #d0d7de; border-radius: 7px; font-size: 0.9rem; }
+  button { padding: 7px 12px; border: 1px solid #1f883d; background: #1f883d; color: #fff; border-radius: 7px; font-weight: 600; cursor: pointer; }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid #e5e9ef; border-radius: 8px; }
+  li.done span { text-decoration: line-through; color: #6e7781; }
+  .del { background: #fff; color: #cf222e; border-color: #d0d7de; padding: 4px 8px; font-size: 0.78rem; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <h2>Hono + node:sqlite Todos</h2>
+    <div id="meta" class="meta">Loading from Alpine Node.js…</div>
+    <form id="add-form">
+      <input id="title" placeholder="Add a todo stored in SQLite…" required />
+      <button type="submit">Add</button>
+    </form>
+    <ul id="list"></ul>
+  </div>
+  <script>
+    async function load() {
+      const res = await fetch("/api/todos");
+      const data = await res.json();
+      document.getElementById("meta").textContent =
+        "Node " + data.node + " (" + data.arch + ") • Linux " + data.kernel + " • " + data.items.length + " rows";
+      const ul = document.getElementById("list");
+      ul.innerHTML = "";
+      for (const item of data.items) {
+        const li = document.createElement("li");
+        if (item.done) li.className = "done";
+        const span = document.createElement("span");
+        span.textContent = (item.done ? "✓ " : "○ ") + item.title;
+        span.style.cursor = "pointer";
+        span.onclick = async () => { await fetch("/api/todos/" + item.id + "/toggle", { method: "POST" }); load(); };
+        const del = document.createElement("button");
+        del.className = "del";
+        del.textContent = "Delete";
+        del.onclick = async () => { await fetch("/api/todos/" + item.id, { method: "DELETE" }); load(); };
+        li.append(span, del);
+        ul.appendChild(li);
+      }
+    }
+    document.getElementById("add-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("title");
+      const title = input.value.trim();
+      if (!title) return;
+      input.value = "";
+      await fetch("/api/todos", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      load();
+    });
+    load();
+  </script>
+</body>
+</html>\`);
+});
+
+return app;`;
+
+const DEFAULT_VP_CODE = `// Try: "vp fmt" (Rust oxfmt), "vp lint" (Rust oxlint), "vp check", or "vp test"!
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const unusedDebugFlag = true;
+
+function   sumRange(n){
+let total=0
+for(let i=1;i<=n;i++){total+=i}
+return total
+}
+
+test("sumRange computes 1..100", () => {
+  assert.equal(sumRange(100), 5050);
+});
+
+test("process runs real Alpine Node.js v24", () => {
+  assert.match(process.version, /^v24\\./);
+});
+`;
+
 const PRESETS = {
   node: `const os = require("node:os");
 const fs = require("node:fs");
@@ -76,12 +215,33 @@ const elBoot = $("m-boot");
 const elEval = $("m-eval");
 const elSize = $("m-size");
 const elStatus = $("status-line");
-const elEditor = $("code-editor");
-const elOutput = $("output");
-const elRunHint = $("run-hint");
+
 const btnRestore = $("btn-restore");
 const btnCold = $("btn-cold");
 const btnHost = $("btn-host");
+
+// Tab 1: Hono
+const elHonoEditor = $("hono-editor");
+const elHonoPath = $("hono-path");
+const elHonoPreview = $("hono-preview");
+const elHonoLog = $("hono-log");
+const elHonoTiming = $("hono-timing");
+const btnHonoRun = $("btn-hono-run");
+const btnHonoReset = $("btn-hono-reset");
+const btnHonoGo = $("btn-hono-go");
+
+// Tab 2: vp
+const elVpEditor = $("vp-editor");
+const elVpOutput = $("vp-output");
+const elVpTiming = $("vp-timing");
+const elVpExit = $("vp-exit");
+const btnVpReset = $("btn-vp-reset");
+const vpActionBtns = Array.from(document.querySelectorAll(".vp-action"));
+
+// Tab 3: REPL
+const elEditor = $("code-editor");
+const elOutput = $("output");
+const elRunHint = $("run-hint");
 const btnRun = $("btn-run");
 const btnClear = $("btn-clear");
 
@@ -97,6 +257,172 @@ function setStatus(text, kind = "") {
 function logLine(text) {
   elOutput.textContent += (elOutput.textContent ? "\n" : "") + text;
   elOutput.scrollTop = elOutput.scrollHeight;
+}
+
+function logHono(text) {
+  elHonoLog.textContent = text + (elHonoLog.textContent ? "\n" + elHonoLog.textContent : "");
+}
+
+function setVmActionButtons(enabled) {
+  btnRun.disabled = !enabled && mode !== "host";
+  btnHonoRun.disabled = !enabled;
+  btnHonoReset.disabled = !enabled;
+  btnHonoGo.disabled = !enabled;
+  vpActionBtns.forEach((b) => {
+    b.disabled = !enabled;
+  });
+}
+
+async function queryZygote(payload) {
+  if (mode !== "vm" || !vm) {
+    throw new Error("Guest Linux VM is not booted. Click Instant Boot first.");
+  }
+  const t0 = performance.now();
+  const res = await vm.exec(
+    "/bin/sh",
+    ["-c", `printf '%s\\n' "$1" | nc 127.0.0.1 18080`, "sh", JSON.stringify(payload)],
+    { user: "root" },
+  );
+  const wallMs = Number((performance.now() - t0).toFixed(1));
+  elEval.textContent = `${wallMs} ms`;
+  if (res.exitCode !== 0) {
+    throw new Error(res.stderr || res.stdout || "Guest Zygote command failed");
+  }
+  const parsed = JSON.parse(res.stdout.trim());
+  return { wallMs, parsed };
+}
+
+function injectIframeBridge(html) {
+  const bridge = `<script>
+(function () {
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : (input && input.url) || "";
+    if (!url.startsWith("/")) return origFetch(input, init);
+    return new Promise((resolve) => {
+      const id = Math.random().toString(36).slice(2);
+      function onMsg(ev) {
+        if (ev.data && ev.data.__moonRes && ev.data.id === id) {
+          window.removeEventListener("message", onMsg);
+          const r = ev.data;
+          resolve({
+            ok: r.status >= 200 && r.status < 300,
+            status: r.status,
+            headers: new Headers(r.headers || {}),
+            text: async () => r.body,
+            json: async () => JSON.parse(r.body),
+          });
+        }
+      }
+      window.addEventListener("message", onMsg);
+      window.parent.postMessage({
+        __moonReq: true,
+        id,
+        path: url,
+        method: (init && init.method) || "GET",
+        headers: (init && init.headers) || {},
+        body: init && init.body !== undefined ? init.body : null,
+      }, "*");
+    });
+  };
+})();
+</script>`;
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (m) => m + bridge);
+  }
+  return bridge + html;
+}
+
+async function renderHonoRoute({ reset = false } = {}) {
+  const reqPath = elHonoPath.value.trim() || "/";
+  btnHonoRun.disabled = true;
+  btnHonoGo.disabled = true;
+  try {
+    const { wallMs, parsed } = await queryZygote({
+      op: "hono",
+      code: elHonoEditor.value,
+      reset,
+      req: { method: "GET", path: reqPath },
+    });
+    if (!parsed.ok) {
+      elHonoTiming.textContent = `error (${wallMs} ms)`;
+      logHono(`[hono error] ${parsed.error}`);
+      elHonoPreview.srcdoc = `<pre style="padding:14px;color:#cf222e;font-family:monospace;white-space:pre-wrap;">${parsed.error.replace(/</g, "&lt;")}</pre>`;
+      return;
+    }
+    elHonoTiming.textContent = `HTTP ${parsed.status} • guest ${parsed.innerMs} ms (wall ${wallMs} ms)`;
+    logHono(`GET ${reqPath} → ${parsed.status} (${parsed.innerMs} ms guest / ${wallMs} ms wall${parsed.compiled ? ", compiled" : ""})`);
+    const ct = String(parsed.headers?.["content-type"] || "");
+    if (ct.includes("text/html")) {
+      elHonoPreview.srcdoc = injectIframeBridge(parsed.body);
+    } else {
+      const escaped = parsed.body.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      elHonoPreview.srcdoc = `<!doctype html><html><body style="margin:0;padding:14px;font-family:ui-monospace,monospace;background:#0d1117;color:#e6edf3;"><pre style="margin:0;white-space:pre-wrap;">${escaped}</pre></body></html>`;
+    }
+  } catch (err) {
+    logHono(`[error] ${err.message}`);
+  } finally {
+    if (mode === "vm") {
+      btnHonoRun.disabled = false;
+      btnHonoGo.disabled = false;
+    }
+  }
+}
+
+window.addEventListener("message", async (ev) => {
+  if (ev.source !== elHonoPreview.contentWindow || !ev.data?.__moonReq) return;
+  const { id, path, method, headers, body } = ev.data;
+  try {
+    const { wallMs, parsed } = await queryZygote({
+      op: "hono",
+      code: elHonoEditor.value,
+      req: { method, path, headers, body },
+    });
+    if (!parsed.ok) {
+      logHono(`${method} ${path} → 500 (${wallMs} ms) ${parsed.error}`);
+      ev.source.postMessage({ __moonRes: true, id, status: 500, headers: {}, body: JSON.stringify({ error: parsed.error }) }, "*");
+      return;
+    }
+    elHonoTiming.textContent = `${method} ${path} → ${parsed.status} • guest ${parsed.innerMs} ms`;
+    logHono(`${method} ${path} → ${parsed.status} (${parsed.innerMs} ms guest / ${wallMs} ms wall)`);
+    ev.source.postMessage(
+      { __moonRes: true, id, status: parsed.status, headers: parsed.headers, body: parsed.body },
+      "*",
+    );
+  } catch (err) {
+    ev.source.postMessage({ __moonRes: true, id, status: 500, headers: {}, body: JSON.stringify({ error: err.message }) }, "*");
+  }
+});
+
+async function runVp(subcmd) {
+  vpActionBtns.forEach((b) => {
+    b.disabled = true;
+  });
+  elVpTiming.textContent = `Running vp ${subcmd}…`;
+  try {
+    const { wallMs, parsed } = await queryZygote({
+      op: "vp",
+      subcmd,
+      filename: "demo.js",
+      code: elVpEditor.value,
+    });
+    if (subcmd === "fmt" && parsed.ok && typeof parsed.formatted === "string") {
+      elVpEditor.value = parsed.formatted;
+    }
+    elVpTiming.textContent = `vp ${subcmd}: guest ${parsed.innerMs} ms (wall ${wallMs} ms)`;
+    elVpExit.textContent = `exit ${parsed.exitCode ?? (parsed.ok ? 0 : 1)}`;
+    const out = [parsed.stdout, parsed.stderr, parsed.error].filter(Boolean).join("\n");
+    elVpOutput.textContent = out || "(no output)";
+  } catch (err) {
+    elVpTiming.textContent = `vp ${subcmd} failed`;
+    elVpOutput.textContent = `[error] ${err.message}`;
+  } finally {
+    if (mode === "vm") {
+      vpActionBtns.forEach((b) => {
+        b.disabled = false;
+      });
+    }
+  }
 }
 
 async function registerCoiServiceWorker() {
@@ -118,7 +444,7 @@ async function loadReportMeta() {
     reportMeta = await resp.json();
     const erofsMiB = reportMeta?.env?.erofsMiB;
     const snapGz = reportMeta?.snapshot?.gzipMiB;
-    elSize.textContent = `${erofsMiB ?? "~29.5"} / ${snapGz ?? "?"} MiB`;
+    elSize.textContent = `${erofsMiB ?? "~37"} / ${snapGz ?? "?"} MiB`;
   } catch {
     elSize.textContent = "local";
   }
@@ -153,7 +479,7 @@ async function bootVm({ useSnapshot }) {
   }
 
   setBootButtonsDisabled(true);
-  btnRun.disabled = true;
+  setVmActionButtons(false);
   await stopActiveVm();
 
   try {
@@ -210,8 +536,10 @@ cat /tmp/zygote.log >&2; exit 1`,
     }
 
     mode = "vm";
-    btnRun.disabled = false;
+    setVmActionButtons(true);
     elRunHint.textContent = "Connected to guest Zygote (127.0.0.1:18080). Ctrl/Cmd + Enter to run.";
+    elHonoLog.textContent = "";
+    await renderHonoRoute({ reset: true });
   } catch (err) {
     elState.textContent = "Error";
     setStatus(`Boot failed: ${err.message}`, "err");
@@ -226,8 +554,9 @@ async function bootHostOnly() {
   mode = "host";
   elState.textContent = "Host Tier 1/2";
   elBoot.textContent = "0.0 ms";
+  setVmActionButtons(false);
   btnRun.disabled = false;
-  setStatus("Host-only Tier 1/2 mode ready (runs directly on browser JS/Wasm).", "ok");
+  setStatus("Host-only Tier 1/2 mode ready (REPL tab runs directly on browser JS/Wasm).", "ok");
   elRunHint.textContent = "Host-only mode (no Linux guest). Ctrl/Cmd + Enter to run.";
 }
 
@@ -238,22 +567,13 @@ async function runCode() {
   const t0 = performance.now();
   try {
     if (mode === "vm" && vm) {
-      const payload = JSON.stringify({ op: "eval", code });
-      const res = await vm.exec("/bin/sh", ["-c", `printf '%s\\n' "$1" | nc 127.0.0.1 18080`, "sh", payload], {
-        user: "root",
-      });
-      const wallMs = (performance.now() - t0).toFixed(1);
-      elEval.textContent = `${wallMs} ms`;
-      if (res.exitCode !== 0) {
-        logLine(`[guest error] ${res.stderr || res.stdout}`);
-        return;
-      }
-      const parsed = JSON.parse(res.stdout.trim());
+      const { wallMs, parsed } = await queryZygote({ op: "eval", code });
       if (!parsed.ok) {
         logLine(`[eval error] (${wallMs} ms)\n${parsed.error}`);
       } else {
         const val = typeof parsed.value === "string" ? parsed.value : JSON.stringify(parsed.value, null, 2);
-        logLine(`> [zygote wall=${wallMs} ms, inner=${parsed.execMs} ms]\n${val}`);
+        const out = [parsed.stdout, val].filter((s) => s && s !== "null").join("\n");
+        logLine(`> [zygote wall=${wallMs} ms, inner=${parsed.innerMs} ms]\n${out || "(undefined)"}`);
       }
     } else if (mode === "host") {
       const out = await evalHostJs(code);
@@ -268,17 +588,48 @@ async function runCode() {
   }
 }
 
+// Tabs
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.getAttribute("data-tab");
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
+  });
+});
+
 // Wire UI
+elHonoEditor.value = DEFAULT_HONO_CODE;
+elVpEditor.value = DEFAULT_VP_CODE;
 elEditor.value = PRESETS.node;
+
 document.querySelectorAll(".preset").forEach((btn) => {
   btn.addEventListener("click", () => {
     const key = btn.getAttribute("data-preset");
     if (PRESETS[key]) elEditor.value = PRESETS[key];
   });
 });
+
 btnRestore.addEventListener("click", () => bootVm({ useSnapshot: true }));
 btnCold.addEventListener("click", () => bootVm({ useSnapshot: false }));
 btnHost.addEventListener("click", () => bootHostOnly());
+
+btnHonoRun.addEventListener("click", () => renderHonoRoute({ reset: false }));
+btnHonoReset.addEventListener("click", () => renderHonoRoute({ reset: true }));
+btnHonoGo.addEventListener("click", () => renderHonoRoute({ reset: false }));
+elHonoPath.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !btnHonoGo.disabled) {
+    e.preventDefault();
+    renderHonoRoute({ reset: false });
+  }
+});
+
+vpActionBtns.forEach((btn) => {
+  btn.addEventListener("click", () => runVp(btn.getAttribute("data-vp")));
+});
+btnVpReset.addEventListener("click", () => {
+  elVpEditor.value = DEFAULT_VP_CODE;
+});
+
 btnRun.addEventListener("click", () => runCode());
 btnClear.addEventListener("click", () => {
   elOutput.textContent = "";

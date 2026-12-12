@@ -320,6 +320,51 @@ cat /tmp/zygote.log >&2; exit 1`,
     });
     assert.equal(postOffload.response.value, "42");
 
+    let demos = null;
+    if (customErofs) {
+      const honoProbe = await queryZygote(vm, {
+        op: "hono",
+        code: `
+const app = new Hono();
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT)");
+db.prepare("INSERT INTO items (title) VALUES (?)").run("Run Hono + SQLite in browser");
+app.get("/api/items", (c) => c.json({ ok: true, node: process.version, items: db.prepare("SELECT * FROM items").all() }));
+return app;
+`.trim(),
+        req: { method: "GET", path: "/api/items" },
+      });
+      assert.equal(honoProbe.response.ok, true, honoProbe.response.error);
+      assert.equal(honoProbe.response.status, 200);
+      const honoBody = JSON.parse(honoProbe.response.body);
+      assert.equal(honoBody.ok, true);
+      assert.equal(honoBody.items[0].title, "Run Hono + SQLite in browser");
+
+      const vpFmt = await queryZygote(vm, {
+        op: "vp",
+        subcmd: "fmt",
+        filename: "probe.js",
+        code: "const   x=1+2",
+      });
+      assert.equal(vpFmt.response.ok, true, vpFmt.response.stderr);
+      assert.equal(vpFmt.response.formatted.trim(), "const x = 1 + 2;");
+
+      const vpLint = await queryZygote(vm, {
+        op: "vp",
+        subcmd: "lint",
+        filename: "probe.js",
+        code: "const unusedVar = 42;\nconsole.log(1);\n",
+      });
+      assert.equal(vpLint.response.ok, true, vpLint.response.stderr);
+      assert.match(vpLint.response.stdout, /no-unused-vars/);
+
+      demos = {
+        honoSqliteMs: honoProbe.response.innerMs,
+        vpFmtMs: vpFmt.response.innerMs,
+        vpLintMs: vpLint.response.innerMs,
+      };
+    }
+
     if (snapshotOut) {
       await mkdir(dirname(snapshotOut), { recursive: true });
       const tmp = `${snapshotOut}.tmp-${process.pid}`;
@@ -350,6 +395,7 @@ cat /tmp/zygote.log >&2; exit 1`,
         postRestoreEvalMs: postEval.wallMs,
         postRestoreHostOffloadMs: postOffload.wallMs,
       },
+      ...(demos ? { demos } : {}),
     };
     if (jsonOut) {
       await mkdir(dirname(jsonOut), { recursive: true });

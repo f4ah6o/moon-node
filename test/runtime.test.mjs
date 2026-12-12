@@ -4,12 +4,14 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   PRELOAD_ACCEL_SOURCE,
+  VP_CLI_SOURCE,
   ZYGOTE_SERVER_SOURCE,
   createMoonNodeCommands,
   evalHostJs,
   selectKernelEngine,
 } from "../src/runtime.mjs";
 import { parseApkIndex, resolveClosure } from "../scripts/fetch-alpine-node.mjs";
+import { DEMO_PACKAGES } from "../scripts/fetch-demo-packages.mjs";
 import { stripElf64Le } from "../scripts/strip-elf.mjs";
 
 function streamOf(bytes) {
@@ -137,17 +139,29 @@ test("parseApkIndex & resolveClosure resolve minimal transitive deps and skip ba
   );
 });
 
-test("guest Zygote and preload scripts are valid CommonJS syntax", () => {
+test("guest Zygote, preload, and vp CLI scripts are valid CommonJS syntax", () => {
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", ZYGOTE_SERVER_SOURCE));
   assert.doesNotThrow(() => new Function("require", "process", "globalThis", PRELOAD_ACCEL_SOURCE));
+  assert.doesNotThrow(() => new Function("require", "process", "globalThis", VP_CLI_SOURCE));
 });
 
-test("browser playground assets reference app.mjs, runtime.mjs, and coi-serviceworker.js", async () => {
+test("DEMO_PACKAGES lists Hono and Rust N-API oxlint/oxfmt packages", () => {
+  assert.deepEqual(
+    DEMO_PACKAGES.map((p) => p.id),
+    ["hono", "oxlint", "oxfmt"],
+  );
+});
+
+test("browser playground assets wire Hono+SQLite preview, vp toolchain, and COI service worker", async () => {
   const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../web/app.mjs", import.meta.url), "utf8");
   const sw = await readFile(new URL("../web/coi-serviceworker.js", import.meta.url), "utf8");
   assert.match(html, /src="\.\/app\.mjs"/);
+  assert.match(html, /id="hono-preview"/);
+  assert.match(html, /data-vp="fmt"/);
   assert.match(app, /openDistroDisk\("\.\/assets\/moon-node\.erofs"/);
   assert.match(app, /coi-serviceworker\.js/);
+  assert.match(app, /op:\s*"hono"/);
+  assert.match(app, /op:\s*"vp"/);
   assert.match(sw, /Cross-Origin-Embedder-Policy/);
 });
