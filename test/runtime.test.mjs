@@ -34,9 +34,11 @@ const WASM_ADD_BYTES = new Uint8Array([
   0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
 ]);
 
-test("selectKernelEngine prefers native JSPI wasm when available and falls back to wasm2moon", () => {
-  assert.equal(selectKernelEngine({ WebAssembly: { Suspending: function () {} } }).engine, "unkernel-wasm-jspi");
+test("selectKernelEngine defaults to 0-Wasm wasm2moon and allows opting into native JSPI wasm", () => {
+  const withJspi = { WebAssembly: { Suspending: function () {} } };
+  assert.equal(selectKernelEngine(withJspi).engine, "wasm2moon-split-esm");
   assert.equal(selectKernelEngine({ WebAssembly: {} }).engine, "wasm2moon-split-esm");
+  assert.equal(selectKernelEngine(withJspi, { preferNativeWasm: true }).engine, "unkernel-wasm-jspi");
 });
 
 test("evalHostJs executes expressions, captures console.log, and exposes stdin/argv", async () => {

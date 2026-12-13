@@ -634,7 +634,7 @@ async function stopActiveVm() {
 }
 
 async function bootVm({ useSnapshot }) {
-  const preferredEngine = elKernelEngine?.value || "auto";
+  const preferredEngine = elKernelEngine?.value || "wasm2moon-split-esm";
   const engine = selectKernelEngine(globalThis, { preferredEngine });
   const usePureJsKernel = engine.engine === "wasm2moon-split-esm";
   activeKernelEngine = engine.engine;
@@ -866,14 +866,16 @@ elEditor.addEventListener("keydown", (e) => {
 });
 
 // Init
-const detected = selectKernelEngine(globalThis);
+const detected = selectKernelEngine(globalThis, {
+  preferredEngine: elKernelEngine?.value || "wasm2moon-split-esm",
+});
 elEngine.textContent = detected.jspi
-  ? "JSPI Wasm + Pure JS Kernel Ready"
-  : "Pure JS Kernel Ready (0 Wasm / No JSPI)";
+  ? "0-Wasm Pure JS Default (JSPI Optional)"
+  : "0-Wasm Pure JS Ready (No JSPI)";
 elEngine.className = "badge ok";
 updateArchitectureDisplay(detected.engine);
 if (detected.engine === "wasm2moon-split-esm") {
-  setStatus("No JSPI detected — auto-selected 0-Wasm Pure JS Linux. Click Instant Boot (Zygote Snapshot) to start Node.js v24.");
+  setStatus("Default: 0-Wasm Pure JS Linux (wasm2moon, no JSPI). Click Instant Boot (Zygote Snapshot) to start Node.js v24.");
 }
 registerCoiServiceWorker();
 loadReportMeta();
