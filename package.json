@@ -1,20 +1,25 @@
 {
   "name": "@f4ah6o/moon-node",
   "version": "0.1.0",
-  "description": "Fast 3-tier hybrid Node.js runtime on browser/Linux 7.x (real Alpine aarch64 Node.js + Zygote VM snapshot + AF_VSOCK host JS/Wasm offload)",
+  "description": "Real Alpine aarch64 Node.js v24 in the browser on both JSPI Wasm and 0-Wasm Pure JS Linux 7.x (wasm2moon Async Split-ESM + Zygote VM snapshots + AF_VSOCK host JS & Pure MoonBit SQLite offload)",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "exports": {
     ".": "./src/runtime.mjs",
+    "./node-sqlite-adapter": "./src/node-sqlite-adapter.mjs",
+    "./wasm2moon-kernel-host": "./src/wasm2moon-kernel-host.mjs",
     "./strip-elf": "./scripts/strip-elf.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "probe": "node scripts/node-probe.mjs",
     "build:snapshot": "node scripts/node-probe.mjs --snapshot dist/node-zygote.snap",
-    "build:erofs": "node scripts/build-erofs-image.mjs"
+    "build:erofs": "node scripts/build-erofs-image.mjs",
+    "build:wasm2moon-kernel": "node scripts/build-wasm2moon-kernel.mjs",
+    "build:moonbit-sqlite": "node scripts/build-moonbit-sqlite.mjs",
+    "stage:pages": "node scripts/stage-pages.mjs"
   },
   "dependencies": {
     "unkernel": "0.3.0-261208-e33fa0c"
