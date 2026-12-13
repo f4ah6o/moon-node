@@ -7,6 +7,8 @@
 //
 // Runs identically in modern browsers (Web Crypto + CompressionStream) and Node.js 24+.
 
+import { dispatchMoonBitSqliteRpc } from "./node-sqlite-adapter.mjs";
+
 const MAX_INPUT_BYTES = 32 * 1024 * 1024;
 const MAX_WASM_CACHE_ENTRIES = 32;
 
@@ -17,9 +19,33 @@ const textDecoder = new TextDecoder();
  * Native `unkernel.wasm` (JSPI) maximizes throughput for real Node.js guests;
  * `wasm2moon` Async Split-ESM JS provides universal fallback (e.g. non-JSPI browsers).
  */
-export function selectKernelEngine(env = globalThis, { preferNativeWasm = true } = {}) {
+export function selectKernelEngine(
+  env = globalThis,
+  { preferNativeWasm = true, preferredEngine = "auto" } = {},
+) {
   const hasWasm = typeof env?.WebAssembly !== "undefined";
   const hasJspi = hasWasm && typeof env.WebAssembly.Suspending === "function";
+  if (preferredEngine === "wasm2moon-split-esm" || preferredEngine === "wasm2moon") {
+    return {
+      engine: "wasm2moon-split-esm",
+      jspi: hasJspi,
+      reason: "Explicitly selected wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm, no JSPI)",
+    };
+  }
+  if (preferredEngine === "unkernel-wasm-jspi" || preferredEngine === "jspi") {
+    if (hasJspi) {
+      return {
+        engine: "unkernel-wasm-jspi",
+        jspi: true,
+        reason: "Explicitly selected native unkernel.wasm (WebAssembly JSPI)",
+      };
+    }
+    return {
+      engine: "wasm2moon-split-esm",
+      jspi: false,
+      reason: "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM Pure JS Linux kernel",
+    };
+  }
   if (preferNativeWasm && hasJspi) {
     return {
       engine: "unkernel-wasm-jspi",
@@ -31,8 +57,8 @@ export function selectKernelEngine(env = globalThis, { preferNativeWasm = true }
     engine: "wasm2moon-split-esm",
     jspi: hasJspi,
     reason: hasJspi
-      ? "Configured to prefer wasm2moon Async Split-ESM JS kernel"
-      : "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM JS kernel",
+      ? "Configured to prefer wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm)"
+      : "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm)",
   };
 }
 
@@ -154,7 +180,16 @@ export async function evalHostJs(code, { stdinText = "", args = [] } = {}) {
   };
 }
 
-export function createMoonNodeCommands({ onTrace = () => {} } = {}) {
+export function createMoonNodeCommands({ onTrace = () => {}, sqliteBridge = null } = {}) {
+  let resolvedSqliteBridge = null;
+  async function getSqliteBridge() {
+    if (resolvedSqliteBridge) return resolvedSqliteBridge;
+    if (!sqliteBridge) {
+      throw new Error("moon-node-sqlite bridge is not configured on this host");
+    }
+    resolvedSqliteBridge = typeof sqliteBridge === "function" ? await sqliteBridge() : sqliteBridge;
+    return resolvedSqliteBridge;
+  }
   const wasmCache = new Map();
 
   function getCachedWasm(hash, bytes) {
@@ -291,6 +326,23 @@ export function createMoonNodeCommands({ onTrace = () => {} } = {}) {
           totalMs: Number(totalMs.toFixed(2)),
         }) + "\n"
       );
+    },
+
+    "moon-node-sqlite": async (ctx) => {
+      const t0 = performance.now();
+      const raw = textDecoder.decode(await readStreamBytes(ctx.stdin));
+      const req = JSON.parse(raw || "{}");
+      const bridge = await getSqliteBridge();
+      const ts = performance.now();
+      const res = dispatchMoonBitSqliteRpc(bridge, req);
+      const sqlMs = performance.now() - ts;
+      const totalMs = performance.now() - t0;
+      onTrace({
+        layer: "moonbit",
+        title: `Linux PID ${ctx.pid ?? "?"} → moon-node-sqlite (${req.op || "?"})`,
+        detail: `wasm2moon Pure MoonBit JS ${sqlMs.toFixed(2)} ms | total ${totalMs.toFixed(2)} ms`,
+      });
+      return JSON.stringify(res) + "\n";
     },
   };
 }
@@ -430,12 +482,15 @@ async function handleHono(req) {
   const t0 = performance.now();
   const code = String(req.code || "");
   if (!code.trim()) throw new Error("Missing Hono app code");
-  const hash = crypto.createHash("sha256").update(code).digest("hex");
+  const sqliteBackend = req.sqliteBackend === "moonbit" ? "moonbit" : "alpine";
+  const hash = crypto.createHash("sha256").update(sqliteBackend + ":" + code).digest("hex");
   let compiled = false;
 
   if (req.reset || !honoCache.app || honoCache.hash !== hash) {
     const Hono = await getHonoCtor();
-    const { DatabaseSync } = require("node:sqlite");
+    const { DatabaseSync } = sqliteBackend === "moonbit" && globalThis.__moonNode && globalThis.__moonNode.sqlite
+      ? globalThis.__moonNode.sqlite
+      : require("node:sqlite");
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const normalized = code.replace(/\\bexport\\s+default\\s+/, "return ");
     const factory = new AsyncFunction(
@@ -489,6 +544,7 @@ async function handleHono(req) {
     headers,
     body,
     compiled,
+    sqliteEngine: sqliteBackend === "moonbit" ? "wasm2moon-pure-moonbit-js" : "alpine-node-sqlite-c",
     innerMs,
   };
 }
@@ -738,5 +794,91 @@ globalThis.__moonNode = Object.freeze({
     ).toString("utf8");
     return JSON.parse(out);
   },
+  sqlite: (() => {
+    function rpc(req) {
+      const raw = runHostCommand("moon-node-sqlite", [], JSON.stringify(req)).toString("utf8").trim();
+      const res = JSON.parse(raw);
+      if (!res.ok) throw new Error(res.error || "moon-node-sqlite RPC failed");
+      return res;
+    }
+    function encVal(v) {
+      if (v === undefined || v === null) return null;
+      if (typeof v === "bigint") return Number(v);
+      if (Buffer.isBuffer(v)) return { __blob_b64: v.toString("base64") };
+      if (ArrayBuffer.isView(v)) {
+        return { __blob_b64: Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64") };
+      }
+      return v;
+    }
+    function decVal(v) {
+      if (v && typeof v === "object" && typeof v.__blob_b64 === "string") {
+        return new Uint8Array(Buffer.from(v.__blob_b64, "base64"));
+      }
+      return v;
+    }
+    function encParams(args) {
+      if (!args || args.length === 0) return "[]";
+      if (args.length === 1 && args[0] && typeof args[0] === "object" && !Array.isArray(args[0]) && !ArrayBuffer.isView(args[0])) {
+        const o = {};
+        for (const [k, v] of Object.entries(args[0])) o[k] = encVal(v);
+        return JSON.stringify(o);
+      }
+      return JSON.stringify(args.map(encVal));
+    }
+    class StatementSync {
+      constructor(db, sql) { this._db = db; this._sql = String(sql); }
+      get sourceSQL() { return this._sql; }
+      run(...params) {
+        const r = rpc({ op: "run", dbId: this._db._id(), sql: this._sql, paramsJson: encParams(params) });
+        return { changes: r.changes, lastInsertRowid: r.lastInsertRowid };
+      }
+      all(...params) {
+        const r = rpc({ op: "query", dbId: this._db._id(), sql: this._sql, paramsJson: encParams(params) });
+        const cols = r.columns || [];
+        return (r.rows || []).map((row) => {
+          const obj = Object.create(null);
+          for (let i = 0; i < cols.length; i++) obj[cols[i]] = decVal(row[i]);
+          return obj;
+        });
+      }
+      get(...params) {
+        const rows = this.all(...params);
+        return rows.length > 0 ? rows[0] : undefined;
+      }
+      *iterate(...params) {
+        for (const row of this.all(...params)) yield row;
+      }
+    }
+    class DatabaseSync {
+      static engine = "wasm2moon-pure-moonbit-js";
+      constructor(location = ":memory:", options = {}) {
+        if (location instanceof Uint8Array) {
+          this._handle = rpc({ op: "openB64", base64: Buffer.from(location).toString("base64"), readOnly: Boolean(options && options.readOnly) }).dbId;
+        } else {
+          this._handle = rpc({ op: "open" }).dbId;
+        }
+      }
+      _id() {
+        if (this._handle < 0) throw new Error("Database is closed");
+        return this._handle;
+      }
+      exec(sql) { rpc({ op: "exec", dbId: this._id(), sql: String(sql) }); }
+      prepare(sql) { this._id(); return new StatementSync(this, sql); }
+      close() { if (this._handle >= 0) { rpc({ op: "close", dbId: this._handle }); this._handle = -1; } }
+      serialize() { return new Uint8Array(Buffer.from(rpc({ op: "serialize", dbId: this._id() }).base64, "base64")); }
+      snapshot() { return rpc({ op: "snapshot", dbId: this._id() }).snapId; }
+      restore(snapId) { rpc({ op: "restore", dbId: this._id(), snapId: Number(snapId) }); return true; }
+    }
+    return Object.freeze({ DatabaseSync, StatementSync, version: () => rpc({ op: "version" }).version });
+  })(),
 });
+
+if (process.env.MOON_NODE_SQLITE_BACKEND === "moonbit") {
+  const Module = require("node:module");
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "node:sqlite") return globalThis.__moonNode.sqlite;
+    return origLoad.apply(this, arguments);
+  };
+}
 `;

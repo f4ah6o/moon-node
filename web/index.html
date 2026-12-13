@@ -147,6 +147,17 @@
         color: var(--muted);
         font-family: var(--mono);
       }
+      select {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--panel-alt);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 0.8rem;
+        padding: 7px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
       button {
         appearance: none;
         border: 1px solid var(--border);
@@ -300,8 +311,13 @@
         <div class="row">
           <button id="btn-restore" class="primary">Instant Boot (Zygote Snapshot)</button>
           <button id="btn-cold">Cold Boot (EROFS)</button>
-          <button id="btn-host">Host-Only Tier 1/2</button>
-          <span id="status-line" class="status">Click Instant Boot to restore Alpine Node.js v24 and launch the live demos.</span>
+          <button id="btn-host">Instant Host Mode (0 Wasm SQLite)</button>
+          <select id="kernel-engine" aria-label="Linux kernel engine">
+            <option value="auto">Kernel: Auto (JSPI Wasm / Pure JS)</option>
+            <option value="wasm2moon-split-esm">Kernel: Pure JS Linux (wasm2moon, 0 Wasm)</option>
+            <option value="unkernel-wasm-jspi">Kernel: unkernel.wasm (JSPI)</option>
+          </select>
+          <span id="status-line" class="status">Click Instant Boot to restore Alpine Node.js v24 (works with JSPI Wasm or 0-Wasm Pure JS Linux).</span>
         </div>
       </section>
 
@@ -317,7 +333,12 @@
           <div class="row">
             <button id="btn-hono-run" class="primary" disabled>Run / Reload App</button>
             <button id="btn-hono-reset" disabled>Reset SQLite DB</button>
-            <span id="hono-hint" class="status">Runs Hono 5 + Node 24 built-in node:sqlite inside Alpine Linux in your browser.</span>
+            <select id="hono-sqlite-backend" aria-label="SQLite engine">
+              <option value="auto">SQLite: Auto</option>
+              <option value="moonbit">SQLite: wasm2moon Pure MoonBit JS (0 Wasm)</option>
+              <option value="alpine">SQLite: Alpine node:sqlite (C)</option>
+            </select>
+            <span id="hono-hint" class="status">Runs Hono 5 + node:sqlite (Alpine C or wasm2moon Pure MoonBit JS) in your browser.</span>
           </div>
           <div class="split">
             <div class="pane">

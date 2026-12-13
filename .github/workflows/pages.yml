@@ -27,10 +27,19 @@ jobs:
           node-version: 24
       - name: Install erofs-utils
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          "$HOME/.moon/bin/moon" version
       - name: Install dependencies
         run: npm install
       - name: Run unit tests
         run: npm test
+      - name: Build Pure JS Linux Kernel (wasm2moon Async Split-ESM, 0 Wasm / No JSPI)
+        run: node scripts/build-wasm2moon-kernel.mjs dist/wasm2moon-kernel
+      - name: Build Pure MoonBit SQLite (wasm2moon -> JS, 0 Wasm)
+        run: node scripts/build-moonbit-sqlite.mjs dist/moonbit-sqlite.mjs
       - name: Build slim Alpine moon-node.erofs
         run: node scripts/build-erofs-image.mjs dist/moon-node.erofs
       - name: Build & verify Zygote VM snapshot on moon-node.erofs
@@ -43,6 +52,7 @@ jobs:
             echo "## moon-node GitHub Pages Bundle"
             echo '```'
             ls -lh dist/site/assets/
+            du -sh dist/site/vendor/wasm2moon-kernel/
             echo '```'
             echo '```json'
             cat dist/report.json

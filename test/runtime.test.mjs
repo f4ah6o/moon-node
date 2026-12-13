@@ -13,6 +13,8 @@ import {
 import { parseApkIndex, resolveClosure } from "../scripts/fetch-alpine-node.mjs";
 import { DEMO_PACKAGES } from "../scripts/fetch-demo-packages.mjs";
 import { stripElf64Le } from "../scripts/strip-elf.mjs";
+import { createNodeSqliteAdapter, dispatchMoonBitSqliteRpc } from "../src/node-sqlite-adapter.mjs";
+import { createWasm2MoonModule, installWasm2MoonRuntime } from "../src/wasm2moon-kernel-host.mjs";
 
 function streamOf(bytes) {
   const buf = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
@@ -165,4 +167,155 @@ test("browser playground assets wire Hono+SQLite preview, vp toolchain, and COI 
   assert.match(app, /op:\s*"hono"/);
   assert.match(app, /op:\s*"vp"/);
   assert.match(sw, /Cross-Origin-Embedder-Policy/);
+});
+
+function createMockMoonBitBridge() {
+  const dbs = new Map();
+  let nextId = 0;
+  return {
+    sqlite_version: () => "3.55.0-mock",
+    db_open: () => {
+      const id = nextId++;
+      dbs.set(id, { rows: [], snaps: [] });
+      return id;
+    },
+    db_open_b64: (b64) => {
+      const id = nextId++;
+      const decoded = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+      dbs.set(id, { rows: decoded, snaps: [] });
+      return id;
+    },
+    db_close: (id) => { dbs.delete(id); },
+    db_exec: (id, sql) => (dbs.has(id) && sql ? "" : "invalid db"),
+    db_run_json: (id, _sql, paramsJson) => {
+      const d = dbs.get(id);
+      if (!d) return JSON.stringify({ ok: false, error: "closed" });
+      const p = JSON.parse(paramsJson);
+      const val = Array.isArray(p) ? p[0] : p.title ?? Object.values(p)[0];
+      d.rows.push([d.rows.length + 1, val]);
+      return JSON.stringify({ ok: true, changes: 1, lastInsertRowid: d.rows.length });
+    },
+    db_query_json: (id) => {
+      const d = dbs.get(id);
+      if (!d) return JSON.stringify({ ok: false, error: "closed" });
+      return JSON.stringify({ ok: true, columns: ["id", "title"], rows: d.rows });
+    },
+    db_serialize_b64: (id) => {
+      const d = dbs.get(id);
+      const b64 = Buffer.from(JSON.stringify(d.rows)).toString("base64");
+      return JSON.stringify({ ok: true, base64: b64, byteLength: b64.length });
+    },
+    db_snapshot: (id) => {
+      const d = dbs.get(id);
+      d.snaps.push(structuredClone(d.rows));
+      return d.snaps.length - 1;
+    },
+    db_restore: (id, sid) => {
+      const d = dbs.get(id);
+      if (!d || !d.snaps[sid]) return false;
+      d.rows = structuredClone(d.snaps[sid]);
+      return true;
+    },
+  };
+}
+
+test("createNodeSqliteAdapter exposes node:sqlite DatabaseSync/StatementSync + snapshot/serialize", () => {
+  const bridge = createMockMoonBitBridge();
+  const { DatabaseSync, engine, sqliteVersion } = createNodeSqliteAdapter(bridge);
+  assert.equal(engine, "wasm2moon-pure-moonbit-js");
+  assert.equal(sqliteVersion, "3.55.0-mock");
+
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE t (id INTEGER, title TEXT)");
+  const r1 = db.prepare("INSERT INTO t (title) VALUES (?)").run("alpha");
+  assert.deepEqual(r1, { changes: 1, lastInsertRowid: 1 });
+  const snap = db.snapshot();
+  db.prepare("INSERT INTO t (title) VALUES (:title)").run({ title: "beta" });
+  assert.equal(db.prepare("SELECT * FROM t").all().length, 2);
+
+  db.restore(snap);
+  assert.equal(db.prepare("SELECT * FROM t").all().length, 1);
+  assert.equal(db.prepare("SELECT * FROM t").get().title, "alpha");
+  assert.equal(Array.from(db.prepare("SELECT * FROM t").iterate()).length, 1);
+
+  const raw = db.serialize();
+  const db2 = new DatabaseSync(raw);
+  assert.equal(db2.prepare("SELECT * FROM t").get().title, "alpha");
+  db2.close();
+  db.close();
+});
+
+test("createMoonNodeCommands wires moon-node-sqlite AF_VSOCK RPC to MoonBit SQLite bridge", async () => {
+  const bridge = createMockMoonBitBridge();
+  const traces = [];
+  const cmds = createMoonNodeCommands({ onTrace: (e) => traces.push(e), sqliteBridge: () => bridge });
+
+  const ver = JSON.parse(await cmds["moon-node-sqlite"]({ pid: 42, stdin: streamOf(JSON.stringify({ op: "version" })) }));
+  assert.equal(ver.ok, true);
+  assert.equal(ver.version, "3.55.0-mock");
+
+  const opened = JSON.parse(await cmds["moon-node-sqlite"]({ pid: 42, stdin: streamOf(JSON.stringify({ op: "open" })) }));
+  assert.equal(opened.ok, true);
+  const run = JSON.parse(
+    await cmds["moon-node-sqlite"]({
+      pid: 42,
+      stdin: streamOf(JSON.stringify({ op: "run", dbId: opened.dbId, sql: "INSERT", paramsJson: JSON.stringify(["ok"]) })),
+    }),
+  );
+  assert.equal(run.lastInsertRowid, 1);
+  assert.equal(dispatchMoonBitSqliteRpc(bridge, { op: "close", dbId: opened.dbId }).ok, true);
+  assert.equal(traces.length, 3);
+});
+
+test("selectKernelEngine honors explicit preferredEngine overrides", () => {
+  const withJspi = { WebAssembly: { Suspending: function Suspending() {} } };
+  const noJspi = { WebAssembly: {} };
+
+  assert.equal(
+    selectKernelEngine(withJspi, { preferredEngine: "wasm2moon-split-esm" }).engine,
+    "wasm2moon-split-esm",
+  );
+  assert.equal(
+    selectKernelEngine(withJspi, { preferredEngine: "unkernel-wasm-jspi" }).engine,
+    "unkernel-wasm-jspi",
+  );
+  assert.equal(
+    selectKernelEngine(noJspi, { preferredEngine: "unkernel-wasm-jspi" }).engine,
+    "wasm2moon-split-esm",
+  );
+});
+
+test("wasm2moon-kernel-host wraps Split-ESM module and instantiates without executing Wasm", async () => {
+  installWasm2MoonRuntime();
+  const splitIndex = {
+    ASYNC_MODE: true,
+    IMPORTS: [["env", "add_one", "env_add_one"]],
+    EXPORTS: { run: ["fn_sig_0", 0] },
+    GLOBAL_EXPORTS: { magic: "g_0" },
+    createRuntime({ host }) {
+      const rt = {
+        mem: { data: new Uint8Array(65536) },
+        g_0: 7,
+        fn_sig_0: [async (_rt, x) => (await host.env_add_one(_rt, x)) * 2],
+      };
+      return rt;
+    },
+  };
+  const custom = new TextEncoder().encode("console=ttyS0");
+  const mod = createWasm2MoonModule({
+    splitIndex,
+    customSections: { "unkernel.cmdline": custom },
+  });
+
+  const secs = WebAssembly.Module.customSections(mod, "unkernel.cmdline");
+  assert.equal(secs.length, 1);
+  assert.equal(new TextDecoder().decode(new Uint8Array(secs[0])), "console=ttyS0");
+  assert.ok(WebAssembly.Module.imports(mod).some((i) => i.module === "env" && i.name === "add_one"));
+  assert.ok(WebAssembly.Module.exports(mod).some((e) => e.name === "run" && e.kind === "function"));
+
+  const suspendingAdd = new WebAssembly.Suspending(async (x) => x + 1);
+  const inst = await WebAssembly.instantiate(mod, { env: { add_one: suspendingAdd } });
+  const run = WebAssembly.promising(inst.exports.run);
+  assert.equal(await run(20), 42);
+  assert.equal(inst.exports.magic.value, 7);
 });

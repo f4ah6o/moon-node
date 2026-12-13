@@ -1,4 +1,6 @@
 import { createMoonNodeCommands, evalHostJs, selectKernelEngine } from "./src/runtime.mjs";
+import { createNodeSqliteAdapter } from "./src/node-sqlite-adapter.mjs";
+import { installWasm2MoonRuntime, loadWasm2MoonKernel } from "./src/wasm2moon-kernel-host.mjs";
 
 const WASM_SUM_BYTES = [
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -219,6 +221,7 @@ const elStatus = $("status-line");
 const btnRestore = $("btn-restore");
 const btnCold = $("btn-cold");
 const btnHost = $("btn-host");
+const elKernelEngine = $("kernel-engine");
 
 // Tab 1: Hono
 const elHonoEditor = $("hono-editor");
@@ -229,6 +232,7 @@ const elHonoTiming = $("hono-timing");
 const btnHonoRun = $("btn-hono-run");
 const btnHonoReset = $("btn-hono-reset");
 const btnHonoGo = $("btn-hono-go");
+const elHonoSqliteBackend = $("hono-sqlite-backend");
 
 // Tab 2: vp
 const elVpEditor = $("vp-editor");
@@ -248,6 +252,119 @@ const btnClear = $("btn-clear");
 let vm = null;
 let mode = null; // "vm" | "host"
 let reportMeta = null;
+let moonBitSqliteBridgePromise = null;
+let wasm2moonKernelPromise = null;
+let hostHonoCtorPromise = null;
+let hostHonoCache = { hash: null, app: null };
+
+function getWasm2MoonKernel() {
+  if (!wasm2moonKernelPromise) {
+    wasm2moonKernelPromise = loadWasm2MoonKernel(
+      new URL("./vendor/wasm2moon-kernel/", import.meta.url),
+    ).catch((err) => {
+      wasm2moonKernelPromise = null;
+      throw err;
+    });
+  }
+  return wasm2moonKernelPromise;
+}
+
+function getMoonBitSqliteBridge() {
+  if (!moonBitSqliteBridgePromise) {
+    moonBitSqliteBridgePromise = import("./assets/moonbit-sqlite.mjs");
+  }
+  return moonBitSqliteBridgePromise;
+}
+
+function getHostHonoCtor() {
+  if (!hostHonoCtorPromise) {
+    hostHonoCtorPromise = import("./assets/hono/index.js").then((m) => m.Hono);
+  }
+  return hostHonoCtorPromise;
+}
+
+function resolveSqliteBackend() {
+  const chosen = elHonoSqliteBackend?.value || "auto";
+  if (mode === "host") return "moonbit";
+  if (chosen === "moonbit") return "moonbit";
+  return "alpine";
+}
+
+async function runHostHono({ code, reset = false, req = {} }) {
+  const t0 = performance.now();
+  const key = code;
+  let compiled = false;
+  if (reset || !hostHonoCache.app || hostHonoCache.hash !== key) {
+    const [Hono, mbBridge] = await Promise.all([getHostHonoCtor(), getMoonBitSqliteBridge()]);
+    const sqliteMod = createNodeSqliteAdapter(mbBridge);
+    const { DatabaseSync } = sqliteMod;
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const normalized = String(code || "").replace(/\bexport\s+default\s+/, "return ");
+    const hostProcess = {
+      version: "v24 (Host JS + wasm2moon Pure MoonBit SQLite " + DatabaseSync.sqliteVersion + ")",
+      platform: "browser-host",
+      arch: "js",
+    };
+    const hostRequire = (id) => {
+      if (id === "node:sqlite" || id === "sqlite") return sqliteMod;
+      if (id === "node:os" || id === "os") return { release: () => "browser-host (0 Wasm)" };
+      throw new Error("Module '" + id + "' is only available in Alpine VM mode");
+    };
+    const factory = new AsyncFunction(
+      "Hono",
+      "DatabaseSync",
+      "require",
+      "process",
+      "URL",
+      "Request",
+      "Response",
+      "Headers",
+      normalized,
+    );
+    const hApp = await factory(Hono, DatabaseSync, hostRequire, hostProcess, URL, Request, Response, Headers);
+    if (!hApp || typeof hApp.fetch !== "function") {
+      throw new Error("Hono script must return a Hono instance (e.g. return app;)");
+    }
+    hostHonoCache = { hash: key, app: hApp };
+    compiled = true;
+  }
+  const method = String(req.method || "GET").toUpperCase();
+  const reqPath = String(req.path || "/");
+  const url = new URL(reqPath.startsWith("/") ? reqPath : "/" + reqPath, "http://moon-node.local");
+  const init = { method, headers: req.headers || {} };
+  if (req.body !== undefined && req.body !== null && method !== "GET" && method !== "HEAD") {
+    init.body = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+  }
+  const res = await hostHonoCache.app.fetch(new Request(url, init));
+  const body = await res.text();
+  const headers = Object.fromEntries(res.headers.entries());
+  const innerMs = Number((performance.now() - t0).toFixed(2));
+  return {
+    wallMs: innerMs.toFixed(1),
+    parsed: {
+      ok: true,
+      status: res.status,
+      headers,
+      body,
+      compiled,
+      sqliteEngine: "wasm2moon-pure-moonbit-js",
+      innerMs,
+    },
+  };
+}
+
+async function dispatchHonoRequest({ code, reset = false, req = {} }) {
+  if (mode === "host") {
+    return runHostHono({ code, reset, req });
+  }
+  return queryZygote({
+    op: "hono",
+    code,
+    reset,
+    sqliteBackend: resolveSqliteBackend(),
+    req,
+  });
+}
 
 function setStatus(text, kind = "") {
   elStatus.textContent = text;
@@ -338,8 +455,7 @@ async function renderHonoRoute({ reset = false } = {}) {
   btnHonoRun.disabled = true;
   btnHonoGo.disabled = true;
   try {
-    const { wallMs, parsed } = await queryZygote({
-      op: "hono",
+    const { wallMs, parsed } = await dispatchHonoRequest({
       code: elHonoEditor.value,
       reset,
       req: { method: "GET", path: reqPath },
@@ -350,8 +466,9 @@ async function renderHonoRoute({ reset = false } = {}) {
       elHonoPreview.srcdoc = `<pre style="padding:14px;color:#cf222e;font-family:monospace;white-space:pre-wrap;">${parsed.error.replace(/</g, "&lt;")}</pre>`;
       return;
     }
-    elHonoTiming.textContent = `HTTP ${parsed.status} • guest ${parsed.innerMs} ms (wall ${wallMs} ms)`;
-    logHono(`GET ${reqPath} → ${parsed.status} (${parsed.innerMs} ms guest / ${wallMs} ms wall${parsed.compiled ? ", compiled" : ""})`);
+    const engLabel = parsed.sqliteEngine === "wasm2moon-pure-moonbit-js" ? "MoonBit SQLite" : "Alpine C SQLite";
+    elHonoTiming.textContent = `HTTP ${parsed.status} • ${engLabel} • ${parsed.innerMs} ms (wall ${wallMs} ms)`;
+    logHono(`GET ${reqPath} → ${parsed.status} [${engLabel}] (${parsed.innerMs} ms / wall ${wallMs} ms${parsed.compiled ? ", compiled" : ""})`);
     const ct = String(parsed.headers?.["content-type"] || "");
     if (ct.includes("text/html")) {
       elHonoPreview.srcdoc = injectIframeBridge(parsed.body);
@@ -362,7 +479,7 @@ async function renderHonoRoute({ reset = false } = {}) {
   } catch (err) {
     logHono(`[error] ${err.message}`);
   } finally {
-    if (mode === "vm") {
+    if (mode === "vm" || mode === "host") {
       btnHonoRun.disabled = false;
       btnHonoGo.disabled = false;
     }
@@ -373,8 +490,7 @@ window.addEventListener("message", async (ev) => {
   if (ev.source !== elHonoPreview.contentWindow || !ev.data?.__moonReq) return;
   const { id, path, method, headers, body } = ev.data;
   try {
-    const { wallMs, parsed } = await queryZygote({
-      op: "hono",
+    const { wallMs, parsed } = await dispatchHonoRequest({
       code: elHonoEditor.value,
       req: { method, path, headers, body },
     });
@@ -383,8 +499,9 @@ window.addEventListener("message", async (ev) => {
       ev.source.postMessage({ __moonRes: true, id, status: 500, headers: {}, body: JSON.stringify({ error: parsed.error }) }, "*");
       return;
     }
-    elHonoTiming.textContent = `${method} ${path} → ${parsed.status} • guest ${parsed.innerMs} ms`;
-    logHono(`${method} ${path} → ${parsed.status} (${parsed.innerMs} ms guest / ${wallMs} ms wall)`);
+    const engLabel = parsed.sqliteEngine === "wasm2moon-pure-moonbit-js" ? "MoonBit SQLite" : "Alpine C SQLite";
+    elHonoTiming.textContent = `${method} ${path} → ${parsed.status} • ${engLabel} • ${parsed.innerMs} ms`;
+    logHono(`${method} ${path} → ${parsed.status} [${engLabel}] (${parsed.innerMs} ms / wall ${wallMs} ms)`);
     ev.source.postMessage(
       { __moonRes: true, id, status: parsed.status, headers: parsed.headers, body: parsed.body },
       "*",
@@ -472,20 +589,27 @@ async function stopActiveVm() {
 }
 
 async function bootVm({ useSnapshot }) {
-  const engine = selectKernelEngine(globalThis);
-  if (!engine.jspi) {
-    setStatus("WebAssembly JSPI is not available in this browser. Use Host-Only Tier 1/2 or Chrome/Edge.", "err");
-    return;
-  }
+  const preferredEngine = elKernelEngine?.value || "auto";
+  const engine = selectKernelEngine(globalThis, { preferredEngine });
+  const usePureJsKernel = engine.engine === "wasm2moon-split-esm";
 
   setBootButtonsDisabled(true);
   setVmActionButtons(false);
   await stopActiveVm();
 
   try {
-    elState.textContent = "Loading…";
-    const { createKernel, decodeSnapshot, gunzipIfNeeded, openDistroDisk } = await loadUnkernelWeb();
-    const commands = createMoonNodeCommands();
+    elState.textContent = usePureJsKernel ? "Loading Pure JS Linux…" : "Loading…";
+    if (usePureJsKernel) {
+      installWasm2MoonRuntime();
+      setStatus("Loading wasm2moon Pure JS Linux 7.x kernel (Async Split-ESM, 0 Wasm / No JSPI)…");
+    }
+    const [{ createKernel, decodeSnapshot, gunzipIfNeeded, openDistroDisk }, pureJsKernel] = await Promise.all([
+      loadUnkernelWeb(),
+      usePureJsKernel ? getWasm2MoonKernel() : Promise.resolve(null),
+    ]);
+    const kernelOpts = pureJsKernel ? { kernel: pureJsKernel } : {};
+    const engineLabel = usePureJsKernel ? "Pure JS Linux (0 Wasm)" : "unkernel.wasm (JSPI)";
+    const commands = createMoonNodeCommands({ sqliteBridge: getMoonBitSqliteBridge });
     const erofsSha256 = reportMeta?.env?.erofsSha256;
 
     setStatus("Opening moon-node.erofs (HTTP Range)…");
@@ -502,9 +626,10 @@ async function bootVm({ useSnapshot }) {
       const snapBytes = await gunzipIfNeeded(rawGz);
       const fetchMs = (performance.now() - tFetch0).toFixed(0);
 
-      setStatus(`Restoring Zygote VM snapshot (${(snapBytes.byteLength / 1048576).toFixed(1)} MiB raw)…`);
+      setStatus(`Restoring Zygote VM snapshot on ${engineLabel} (${(snapBytes.byteLength / 1048576).toFixed(1)} MiB raw)…`);
       const tRest0 = performance.now();
       vm = await createKernel({
+        ...kernelOpts,
         distro,
         restore: decodeSnapshot(snapBytes),
         memoryMiB: 1024,
@@ -512,12 +637,12 @@ async function bootVm({ useSnapshot }) {
       });
       const restoreMs = (performance.now() - tRest0).toFixed(1);
       elBoot.textContent = `${restoreMs} ms (dl ${fetchMs} ms)`;
-      elState.textContent = "Zygote Ready";
-      setStatus(`Restored real Alpine Node.js v24 Zygote in ${restoreMs} ms.`, "ok");
+      elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
+      setStatus(`Restored real Alpine Node.js v24 Zygote on ${engineLabel} in ${restoreMs} ms.`, "ok");
     } else {
-      setStatus("Cold-booting Linux 7.x + Alpine Node.js Zygote…");
+      setStatus(`Cold-booting ${engineLabel} + Alpine Node.js Zygote…`);
       const t0 = performance.now();
-      vm = await createKernel({ distro, memoryMiB: 1024, commands });
+      vm = await createKernel({ ...kernelOpts, distro, memoryMiB: 1024, commands });
       const res = await vm.exec(
         "/bin/sh",
         [
@@ -531,8 +656,8 @@ cat /tmp/zygote.log >&2; exit 1`,
       if (res.exitCode !== 0) throw new Error(res.stderr || "Failed to start Zygote daemon");
       const bootMs = (performance.now() - t0).toFixed(1);
       elBoot.textContent = `${bootMs} ms (cold)`;
-      elState.textContent = "Zygote Ready";
-      setStatus(`Cold-booted real Alpine Node.js v24 Zygote in ${bootMs} ms.`, "ok");
+      elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
+      setStatus(`Cold-booted real Alpine Node.js v24 Zygote on ${engineLabel} in ${bootMs} ms.`, "ok");
     }
 
     mode = "vm";
@@ -552,12 +677,17 @@ cat /tmp/zygote.log >&2; exit 1`,
 async function bootHostOnly() {
   await stopActiveVm();
   mode = "host";
-  elState.textContent = "Host Tier 1/2";
+  elState.textContent = "Host (0 Wasm SQLite)";
   elBoot.textContent = "0.0 ms";
   setVmActionButtons(false);
+  btnHonoRun.disabled = false;
+  btnHonoReset.disabled = false;
+  btnHonoGo.disabled = false;
   btnRun.disabled = false;
-  setStatus("Host-only Tier 1/2 mode ready (REPL tab runs directly on browser JS/Wasm).", "ok");
+  setStatus("Instant Host Mode ready: Hono + wasm2moon Pure MoonBit SQLite (0 Wasm) & REPL active.", "ok");
   elRunHint.textContent = "Host-only mode (no Linux guest). Ctrl/Cmd + Enter to run.";
+  elHonoLog.textContent = "";
+  await renderHonoRoute({ reset: true });
 }
 
 async function runCode() {
@@ -616,6 +746,11 @@ btnHost.addEventListener("click", () => bootHostOnly());
 btnHonoRun.addEventListener("click", () => renderHonoRoute({ reset: false }));
 btnHonoReset.addEventListener("click", () => renderHonoRoute({ reset: true }));
 btnHonoGo.addEventListener("click", () => renderHonoRoute({ reset: false }));
+elHonoSqliteBackend?.addEventListener("change", () => {
+  if (mode === "vm" || mode === "host") {
+    renderHonoRoute({ reset: true });
+  }
+});
 elHonoPath.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !btnHonoGo.disabled) {
     e.preventDefault();
@@ -643,7 +778,9 @@ elEditor.addEventListener("keydown", (e) => {
 
 // Init
 const detected = selectKernelEngine(globalThis);
-elEngine.textContent = detected.jspi ? "JSPI Wasm Ready" : "No JSPI (Host-only)";
-elEngine.className = `badge ${detected.jspi ? "ok" : "warn"}`;
+elEngine.textContent = detected.jspi
+  ? "JSPI Wasm + Pure JS Kernel Ready"
+  : "Pure JS Kernel Ready (0 Wasm / No JSPI)";
+elEngine.className = "badge ok";
 registerCoiServiceWorker();
 loadReportMeta();
