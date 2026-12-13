@@ -3,7 +3,7 @@
 // Async Split-ESM Linux 7.x kernel transpiled from `node_modules/unkernel/dist/unkernel.wasm`
 // via `f4ah6o/wasm2moon` into Pure MoonBit and compiled with `scripts/build_split_js.py --async`.
 import { execFileSync } from "node:child_process";
-import { access, mkdir, rm, stat } from "node:fs/promises";
+import { access, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -21,6 +21,10 @@ async function fileExists(p) {
 function resolveMoonBin() {
   if (process.env.MOON_BIN) return process.env.MOON_BIN;
   return join(homedir(), ".moon", "bin", "moon");
+}
+
+function gitOut(cwd, args, env) {
+  return execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
 }
 
 export async function buildWasm2MoonKernel({
@@ -42,6 +46,7 @@ export async function buildWasm2MoonKernel({
   }
 
   const wasm2moonDir = join(cacheDir, "wasm2moon");
+  let w2mUpdated = false;
   if (!(await fileExists(join(wasm2moonDir, "moon.mod")))) {
     await mkdir(cacheDir, { recursive: true });
     console.log(`[wasm2moon-kernel] Cloning ${WASM2MOON_REPO} -> ${wasm2moonDir}`);
@@ -49,12 +54,35 @@ export async function buildWasm2MoonKernel({
       stdio: "inherit",
       env,
     });
+    w2mUpdated = true;
+  } else {
+    try {
+      execFileSync("git", ["fetch", "--depth", "1", "origin", "main"], {
+        cwd: wasm2moonDir,
+        stdio: "ignore",
+        env,
+      });
+      const localHead = gitOut(wasm2moonDir, ["rev-parse", "HEAD"], env);
+      const remoteHead = gitOut(wasm2moonDir, ["rev-parse", "origin/main"], env);
+      if (localHead !== remoteHead) {
+        console.log(`[wasm2moon-kernel] Updating wasm2moon ${localHead.slice(0, 7)} -> ${remoteHead.slice(0, 7)}`);
+        execFileSync("git", ["reset", "--hard", "origin/main"], {
+          cwd: wasm2moonDir,
+          stdio: "inherit",
+          env,
+        });
+        w2mUpdated = true;
+      }
+    } catch (err) {
+      console.warn(`[wasm2moon-kernel] Offline or fetch skipped: ${err.message}`);
+    }
   }
+  const w2mCommit = gitOut(wasm2moonDir, ["rev-parse", "HEAD"], env);
 
-  const cliBin = join(wasm2moonDir, "_build/native/debug/build/cmd/main/main.exe");
-  if (!(await fileExists(cliBin))) {
-    console.log("[wasm2moon-kernel] Building wasm2moon native CLI…");
-    execFileSync(moonBin, ["build", "--target", "native", "cmd/main"], {
+  const cliBin = join(wasm2moonDir, "_build/native/release/build/cmd/main/main.exe");
+  if (w2mUpdated || !(await fileExists(cliBin))) {
+    console.log("[wasm2moon-kernel] Building wasm2moon native CLI (--release)…");
+    execFileSync(moonBin, ["build", "--target", "native", "--release", "cmd/main"], {
       cwd: wasm2moonDir,
       stdio: "inherit",
       env,
@@ -62,7 +90,12 @@ export async function buildWasm2MoonKernel({
   }
 
   const regMbt = join(aotDir, "boot/register.mbt");
-  if (!(await fileExists(regMbt))) {
+  const stampFile = join(aotDir, ".w2m-commit");
+  let existingStamp = "";
+  if (await fileExists(stampFile)) {
+    existingStamp = (await readFile(stampFile, "utf8")).trim();
+  }
+  if (!(await fileExists(regMbt)) || existingStamp !== w2mCommit) {
     await rm(aotDir, { recursive: true, force: true });
     await mkdir(aotDir, { recursive: true });
     const st = await stat(wasmPath);
@@ -74,8 +107,9 @@ export async function buildWasm2MoonKernel({
       [wasmPath, aotDir, "--mod-name", "f4ah6o/moon-node-kernel", "--chunk-size", "250"],
       { stdio: "inherit", env },
     );
+    await writeFile(stampFile, `${w2mCommit}\n`, "utf8");
   } else {
-    console.log(`[wasm2moon-kernel] Reusing transpiled MoonBit kernel at ${aotDir}`);
+    console.log(`[wasm2moon-kernel] Reusing transpiled MoonBit kernel at ${aotDir} (${w2mCommit.slice(0, 7)})`);
   }
 
   await mkdir(outDir, { recursive: true });

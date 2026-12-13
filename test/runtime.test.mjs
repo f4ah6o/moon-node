@@ -321,3 +321,87 @@ test("wasm2moon-kernel-host wraps Split-ESM module and instantiates without exec
   assert.equal(await run(20), 42);
   assert.equal(inst.exports.magic.value, 7);
 });
+
+test("createNodeSqliteAdapter prepares once and reuses stmt_run_json/stmt_query_json across 100 calls", () => {
+  let prepareCalls = 0;
+  let stmtRunCalls = 0;
+  let stmtQueryCalls = 0;
+  let finalizeCalls = 0;
+  const mockBridge = {
+    sqlite_version: () => "3.55.0",
+    db_open: () => 0,
+    db_open_b64: () => 0,
+    db_close: () => {},
+    db_exec: () => "",
+    db_run_json: () => { throw new Error("should not call db_run_json when prepared"); },
+    db_query_json: () => { throw new Error("should not call db_query_json when prepared"); },
+    db_prepare_json: (_dbId, sql) => {
+      prepareCalls++;
+      return JSON.stringify({ ok: true, stmtId: prepareCalls - 1, sql });
+    },
+    stmt_run_json: () => {
+      stmtRunCalls++;
+      return JSON.stringify({ ok: true, changes: 1, lastInsertRowid: stmtRunCalls });
+    },
+    stmt_query_json: (_stmtId, paramsJson) => {
+      stmtQueryCalls++;
+      const [id] = JSON.parse(paramsJson);
+      return JSON.stringify({ ok: true, columns: ["id"], rows: [[id]] });
+    },
+    stmt_finalize: () => {
+      finalizeCalls++;
+    },
+    db_serialize_b64: () => JSON.stringify({ ok: true, base64: "" }),
+    db_snapshot: () => 0,
+    db_restore: () => true,
+  };
+  const { DatabaseSync } = createNodeSqliteAdapter(mockBridge);
+  const db = new DatabaseSync(":memory:");
+  const ins = db.prepare("INSERT INTO t VALUES (?)");
+  const sel = db.prepare("SELECT id FROM t WHERE id = ?");
+  assert.equal(prepareCalls, 2);
+  for (let i = 0; i < 100; i++) {
+    ins.run(i);
+    assert.equal(sel.get(i).id, i);
+  }
+  assert.equal(prepareCalls, 2);
+  assert.equal(stmtRunCalls, 100);
+  assert.equal(stmtQueryCalls, 100);
+  ins.finalize();
+  sel.finalize();
+  assert.equal(finalizeCalls, 2);
+  db.close();
+});
+
+test("wasm2moon-kernel-host ASYNC_EXPORTS keeps sync exports synchronous and promising-compatible", async () => {
+  installWasm2MoonRuntime();
+  const mod = createWasm2MoonModule({
+    splitIndex: {
+      ASYNC_MODE: true,
+      ASYNC_EXPORTS: ["async_entry"],
+      IMPORTS: [],
+      EXPORTS: {
+        abi_version: ["fn_sig_0", 0],
+        async_entry: ["fn_sig_0", 1],
+      },
+      GLOBAL_EXPORTS: {},
+      createRuntime({ host }) {
+        return {
+          mem: { data: new Uint8Array(65536) },
+          host,
+          fn_sig_0: [
+            (_rt) => 7,
+            async (_rt) => 42,
+          ],
+        };
+      },
+    },
+  });
+  const inst = await WebAssembly.instantiate(mod, {});
+  const ver = inst.exports.abi_version();
+  assert.equal(ver instanceof Promise, false);
+  assert.equal(ver, 7);
+  const promisedVer = WebAssembly.promising(inst.exports.abi_version);
+  assert.equal(await promisedVer(), 7);
+  assert.equal(await inst.exports.async_entry(), 42);
+});

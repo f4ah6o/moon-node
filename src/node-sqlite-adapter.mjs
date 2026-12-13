@@ -6,6 +6,9 @@
 //   - Over Tier 1 AF_VSOCK offload (`moon-node-sqlite` host command) from Alpine Node.js
 
 function bytesToBase64(bytes) {
+  if (typeof bytes.toBase64 === "function") {
+    return bytes.toBase64();
+  }
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
   }
@@ -18,6 +21,9 @@ function bytesToBase64(bytes) {
 }
 
 function base64ToBytes(b64) {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(b64);
+  }
   if (typeof Buffer !== "undefined") {
     const buf = Buffer.from(b64, "base64");
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -80,8 +86,8 @@ function rowsToObjects(columns, rows) {
 }
 
 /**
- * Wraps a `wasm2moon` Pure MoonBit SQLite JS bridge (or synchronous RPC bridge
- * with the same 10 methods) into a `node:sqlite`-compatible API.
+ * Wraps a `wasm2moon` Pure MoonBit SQLite JS bridge (or synchronous RPC bridge)
+ * into a `node:sqlite`-compatible API.
  */
 export function createNodeSqliteAdapter(bridge) {
   if (!bridge || typeof bridge.db_open !== "function") {
@@ -89,14 +95,40 @@ export function createNodeSqliteAdapter(bridge) {
   }
 
   const sqliteVersion = typeof bridge.sqlite_version === "function" ? bridge.sqlite_version() : "unknown";
+  const hasPrepared =
+    typeof bridge.db_prepare_json === "function" &&
+    typeof bridge.stmt_run_json === "function" &&
+    typeof bridge.stmt_query_json === "function" &&
+    typeof bridge.stmt_finalize === "function";
+
+  const stmtRegistry =
+    hasPrepared && typeof FinalizationRegistry !== "undefined"
+      ? new FinalizationRegistry((stmtId) => {
+          try {
+            bridge.stmt_finalize(stmtId);
+          } catch {
+            // ignore GC cleanup errors
+          }
+        })
+      : null;
 
   class StatementSync {
     #db;
     #sql;
+    #stmtId = -1;
 
     constructor(db, sql) {
       this.#db = db;
       this.#sql = String(sql);
+      if (hasPrepared) {
+        const dbId = this.#db._requireHandle();
+        const res = JSON.parse(bridge.db_prepare_json(dbId, this.#sql));
+        if (!res.ok) throw new Error(res.error || "SQLite prepare failed");
+        this.#stmtId = res.stmtId;
+        if (stmtRegistry) {
+          stmtRegistry.register(this, this.#stmtId, this);
+        }
+      }
     }
 
     get sourceSQL() {
@@ -107,9 +139,21 @@ export function createNodeSqliteAdapter(bridge) {
       return this.#sql;
     }
 
+    finalize() {
+      if (this.#stmtId >= 0) {
+        const sid = this.#stmtId;
+        this.#stmtId = -1;
+        if (stmtRegistry) stmtRegistry.unregister(this);
+        bridge.stmt_finalize(sid);
+      }
+    }
+
     run(...params) {
       const dbId = this.#db._requireHandle();
-      const raw = bridge.db_run_json(dbId, this.#sql, encodeParams(params));
+      const raw =
+        this.#stmtId >= 0
+          ? bridge.stmt_run_json(this.#stmtId, encodeParams(params))
+          : bridge.db_run_json(dbId, this.#sql, encodeParams(params));
       const res = JSON.parse(raw);
       if (!res.ok) throw new Error(res.error || "SQLite statement run failed");
       return {
@@ -120,7 +164,10 @@ export function createNodeSqliteAdapter(bridge) {
 
     all(...params) {
       const dbId = this.#db._requireHandle();
-      const raw = bridge.db_query_json(dbId, this.#sql, encodeParams(params));
+      const raw =
+        this.#stmtId >= 0
+          ? bridge.stmt_query_json(this.#stmtId, encodeParams(params))
+          : bridge.db_query_json(dbId, this.#sql, encodeParams(params));
       const res = JSON.parse(raw);
       if (!res.ok) throw new Error(res.error || "SQLite statement query failed");
       return rowsToObjects(res.columns || [], res.rows || []);
@@ -252,6 +299,19 @@ export function dispatchMoonBitSqliteRpc(bridge, req) {
   }
   if (op === "query") {
     return JSON.parse(bridge.db_query_json(Number(req.dbId), String(req.sql || ""), String(req.paramsJson || "[]")));
+  }
+  if (op === "prepare") {
+    return JSON.parse(bridge.db_prepare_json(Number(req.dbId), String(req.sql || "")));
+  }
+  if (op === "stmtRun") {
+    return JSON.parse(bridge.stmt_run_json(Number(req.stmtId), String(req.paramsJson || "[]")));
+  }
+  if (op === "stmtQuery") {
+    return JSON.parse(bridge.stmt_query_json(Number(req.stmtId), String(req.paramsJson || "[]")));
+  }
+  if (op === "stmtFinalize") {
+    bridge.stmt_finalize(Number(req.stmtId));
+    return { ok: true };
   }
   if (op === "serialize") {
     return JSON.parse(bridge.db_serialize_b64(Number(req.dbId)));
