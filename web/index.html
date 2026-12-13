@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>moon-node — Real Node.js v24 + Hono + SQLite + Rust vp in the Browser</title>
+    <title>moon-node — Real Node.js v24 in the Browser (0-Wasm Pure JS Linux &amp; JSPI Wasm)</title>
     <style>
       :root {
         --bg: #0b0f14;
@@ -69,7 +69,7 @@
       }
       .metrics {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
         gap: 10px;
       }
       .metric {
@@ -84,7 +84,7 @@
       }
       .metric .val {
         font-family: var(--mono);
-        font-size: 1rem;
+        font-size: 0.96rem;
         font-weight: 600;
         margin-top: 3px;
       }
@@ -101,6 +101,21 @@
         flex-wrap: wrap;
         align-items: center;
         gap: 8px;
+      }
+      .arch-bar {
+        font-family: var(--mono);
+        font-size: 0.77rem;
+        color: var(--muted);
+        background: #080c11;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 7px 11px;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+      .arch-bar strong {
+        color: var(--accent);
+        font-weight: 600;
       }
       .tabs {
         display: flex;
@@ -279,7 +294,8 @@
       <div class="title-wrap">
         <h1>moon-node</h1>
         <span class="badge">Alpine 3.24 aarch64 Node.js v24</span>
-        <span class="badge">Hono + node:sqlite + Rust oxlint/oxfmt</span>
+        <span class="badge">0-Wasm Pure JS Linux + JSPI Wasm</span>
+        <span class="badge">Hono + Pure MoonBit SQLite + Rust vp</span>
         <span id="engine-badge" class="badge">Detecting engine…</span>
       </div>
       <div class="row">
@@ -292,6 +308,10 @@
         <div class="metric">
           <div class="label">VM State</div>
           <div class="val" id="m-state">Idle</div>
+        </div>
+        <div class="metric">
+          <div class="label">Kernel / Wasm</div>
+          <div class="val" id="m-kernel">—</div>
         </div>
         <div class="metric">
           <div class="label">Boot / Restore</div>
@@ -319,6 +339,7 @@
           </select>
           <span id="status-line" class="status">Click Instant Boot to restore Alpine Node.js v24 (works with JSPI Wasm or 0-Wasm Pure JS Linux).</span>
         </div>
+        <div id="arch-line" class="arch-bar">Stack: Detecting browser runtime…</div>
       </section>
 
       <section class="card">
@@ -334,11 +355,11 @@
             <button id="btn-hono-run" class="primary" disabled>Run / Reload App</button>
             <button id="btn-hono-reset" disabled>Reset SQLite DB</button>
             <select id="hono-sqlite-backend" aria-label="SQLite engine">
-              <option value="auto">SQLite: Auto</option>
+              <option value="auto">SQLite: Auto (Pure JS → MoonBit 0-Wasm / JSPI → Alpine C)</option>
               <option value="moonbit">SQLite: wasm2moon Pure MoonBit JS (0 Wasm)</option>
               <option value="alpine">SQLite: Alpine node:sqlite (C)</option>
             </select>
-            <span id="hono-hint" class="status">Runs Hono 5 + node:sqlite (Alpine C or wasm2moon Pure MoonBit JS) in your browser.</span>
+            <span id="hono-hint" class="status">Runs Hono 5 + node:sqlite (Alpine C or wasm2moon Pure MoonBit JS, 0 Wasm) in your browser.</span>
           </div>
           <div class="split">
             <div class="pane">
@@ -361,7 +382,7 @@
                 </div>
                 <iframe id="hono-preview" sandbox="allow-scripts" title="Hono Live Preview"></iframe>
               </div>
-              <pre id="hono-log" class="compact">Boot moon-node to start the live Hono + SQLite server.</pre>
+              <pre id="hono-log" class="compact">Boot moon-node (or Instant Host Mode) to start the live Hono + SQLite server.</pre>
             </div>
           </div>
         </div>

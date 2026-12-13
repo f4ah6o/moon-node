@@ -20,7 +20,8 @@ const WASM_SUM_BYTES = [
   0x0b,
 ];
 
-const DEFAULT_HONO_CODE = `// Real Hono 5 + Node.js 24 built-in node:sqlite running inside Alpine Linux
+const DEFAULT_HONO_CODE = `// Real Hono 5 + node:sqlite (Alpine C or wasm2moon 0-Wasm Pure MoonBit SQLite)
+// Runs on JSPI Wasm, 0-Wasm Pure JS Linux 7.x, or 0-Wasm Instant Host Mode
 const os = require("node:os");
 const app = new Hono();
 const db = new DatabaseSync(":memory:");
@@ -35,8 +36,8 @@ db.exec(\`
 
 if (db.prepare("SELECT COUNT(*) AS c FROM todos").get().c === 0) {
   const ins = db.prepare("INSERT INTO todos (title, done) VALUES (?, ?)");
-  ins.run("Boot Alpine 3.24 + Node.js v24 in browser", 1);
-  ins.run("Serve Hono + node:sqlite live preview", 0);
+  ins.run("Boot Alpine 3.24 + Node.js v24 (JSPI Wasm or 0-Wasm Pure JS Linux)", 1);
+  ins.run("Serve Hono + node:sqlite (Alpine C or Pure MoonBit 0-Wasm)", 0);
   ins.run("Run Rust oxfmt & oxlint N-API addons", 0);
 }
 
@@ -87,7 +88,7 @@ app.get("/", (c) => {
 <body>
   <div class="box">
     <h2>Hono + node:sqlite Todos</h2>
-    <div id="meta" class="meta">Loading from Alpine Node.js…</div>
+    <div id="meta" class="meta">Loading from moon-node…</div>
     <form id="add-form">
       <input id="title" placeholder="Add a todo stored in SQLite…" required />
       <button type="submit">Add</button>
@@ -213,10 +214,12 @@ JSON.stringify({ guestCount, guestMs, hostCount, hostMs, speedup: +(guestMs / ho
 const $ = (id) => document.getElementById(id);
 const elEngine = $("engine-badge");
 const elState = $("m-state");
+const elKernelMetric = $("m-kernel");
 const elBoot = $("m-boot");
 const elEval = $("m-eval");
 const elSize = $("m-size");
 const elStatus = $("status-line");
+const elArchLine = $("arch-line");
 
 const btnRestore = $("btn-restore");
 const btnCold = $("btn-cold");
@@ -251,11 +254,31 @@ const btnClear = $("btn-clear");
 
 let vm = null;
 let mode = null; // "vm" | "host"
+let activeKernelEngine = null; // "wasm2moon-split-esm" | "unkernel-wasm-jspi" | "host"
 let reportMeta = null;
 let moonBitSqliteBridgePromise = null;
 let wasm2moonKernelPromise = null;
 let hostHonoCtorPromise = null;
 let hostHonoCache = { hash: null, app: null };
+
+function updateArchitectureDisplay(engineKind) {
+  if (!elArchLine || !elKernelMetric) return;
+  if (engineKind === "host") {
+    elKernelMetric.textContent = "Host JS (0 Wasm)";
+    elArchLine.innerHTML =
+      "Active Stack: Browser JS Engine → <strong>Hono 5 + wasm2moon Pure MoonBit SQLite (0 Wasm / 0 C FFI)</strong>";
+    btnCold.title = "";
+    return;
+  }
+  const isPureJs = engineKind === "wasm2moon-split-esm";
+  elKernelMetric.textContent = isPureJs ? "Pure JS (0 Wasm)" : "unkernel.wasm (JSPI)";
+  elArchLine.innerHTML = isPureJs
+    ? "Stack: Browser JS → <strong>MoonBit Pure JS Linux 7.x (0 Wasm / No JSPI)</strong> → Alpine 3.24 (Zygote) → Real Node.js v24 + 0-Wasm MoonBit SQLite"
+    : "Stack: Browser JS → <strong>unkernel.wasm (JSPI + AArch64 JIT)</strong> → Alpine 3.24 (Zygote) → Real Node.js v24 + AF_VSOCK Offload";
+  btnCold.title = isPureJs
+    ? "Pure JS Linux runs with JIT off; V8 cold boot is very slow. Use Instant Boot (Zygote Snapshot) instead."
+    : "";
+}
 
 function getWasm2MoonKernel() {
   if (!wasm2moonKernelPromise) {
@@ -287,7 +310,8 @@ function resolveSqliteBackend() {
   const chosen = elHonoSqliteBackend?.value || "auto";
   if (mode === "host") return "moonbit";
   if (chosen === "moonbit") return "moonbit";
-  return "alpine";
+  if (chosen === "alpine") return "alpine";
+  return activeKernelEngine === "wasm2moon-split-esm" ? "moonbit" : "alpine";
 }
 
 async function runHostHono({ code, reset = false, req = {} }) {
@@ -592,6 +616,8 @@ async function bootVm({ useSnapshot }) {
   const preferredEngine = elKernelEngine?.value || "auto";
   const engine = selectKernelEngine(globalThis, { preferredEngine });
   const usePureJsKernel = engine.engine === "wasm2moon-split-esm";
+  activeKernelEngine = engine.engine;
+  updateArchitectureDisplay(engine.engine);
 
   setBootButtonsDisabled(true);
   setVmActionButtons(false);
@@ -640,7 +666,11 @@ async function bootVm({ useSnapshot }) {
       elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
       setStatus(`Restored real Alpine Node.js v24 Zygote on ${engineLabel} in ${restoreMs} ms.`, "ok");
     } else {
-      setStatus(`Cold-booting ${engineLabel} + Alpine Node.js Zygote…`);
+      setStatus(
+        usePureJsKernel
+          ? `Cold-booting ${engineLabel} (JIT off) — V8 cold startup is slow; Instant Boot (Zygote Snapshot) is recommended…`
+          : `Cold-booting ${engineLabel} + Alpine Node.js Zygote…`,
+      );
       const t0 = performance.now();
       vm = await createKernel({ ...kernelOpts, distro, memoryMiB: 1024, commands });
       const res = await vm.exec(
@@ -677,6 +707,8 @@ cat /tmp/zygote.log >&2; exit 1`,
 async function bootHostOnly() {
   await stopActiveVm();
   mode = "host";
+  activeKernelEngine = "host";
+  updateArchitectureDisplay("host");
   elState.textContent = "Host (0 Wasm SQLite)";
   elBoot.textContent = "0.0 ms";
   setVmActionButtons(false);
@@ -742,6 +774,15 @@ document.querySelectorAll(".preset").forEach((btn) => {
 btnRestore.addEventListener("click", () => bootVm({ useSnapshot: true }));
 btnCold.addEventListener("click", () => bootVm({ useSnapshot: false }));
 btnHost.addEventListener("click", () => bootHostOnly());
+elKernelEngine?.addEventListener("change", () => {
+  const resolved = selectKernelEngine(globalThis, { preferredEngine: elKernelEngine.value });
+  updateArchitectureDisplay(resolved.engine);
+  if (resolved.engine === "wasm2moon-split-esm") {
+    setStatus("Pure JS Linux (0 Wasm / No JSPI, JIT off): click Instant Boot (Zygote Snapshot) to skip V8 cold startup.");
+  } else {
+    setStatus("unkernel.wasm (JSPI + AArch64 JIT): click Instant Boot or Cold Boot to start Alpine Node.js v24.");
+  }
+});
 
 btnHonoRun.addEventListener("click", () => renderHonoRoute({ reset: false }));
 btnHonoReset.addEventListener("click", () => renderHonoRoute({ reset: true }));
@@ -782,5 +823,9 @@ elEngine.textContent = detected.jspi
   ? "JSPI Wasm + Pure JS Kernel Ready"
   : "Pure JS Kernel Ready (0 Wasm / No JSPI)";
 elEngine.className = "badge ok";
+updateArchitectureDisplay(detected.engine);
+if (detected.engine === "wasm2moon-split-esm") {
+  setStatus("No JSPI detected — auto-selected 0-Wasm Pure JS Linux. Click Instant Boot (Zygote Snapshot) to start Node.js v24.");
+}
 registerCoiServiceWorker();
 loadReportMeta();
