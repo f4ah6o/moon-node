@@ -34,6 +34,10 @@ options(
         "db_exec",
         "db_run_json",
         "db_query_json",
+        "db_prepare_json",
+        "stmt_run_json",
+        "stmt_query_json",
+        "stmt_finalize",
         "db_serialize_b64",
         "db_snapshot",
         "db_restore",
@@ -49,10 +53,26 @@ priv struct Entry {
   sqlite : @sqlite.Sqlite
   db : @sqlite.Database
   snaps : Array[@rt.Snapshot]
+  mut epoch : Int
+  stmt_ids : Array[Int]
+}
+
+///|
+priv struct StmtEntry {
+  db_id : Int
+  mut epoch : Int
+  sql : String
+  mut stmt : @sqlite.Statement
 }
 
 ///|
 let entries : Array[Entry?] = []
+
+///|
+let stmts : Array[StmtEntry?] = []
+
+///|
+let free_stmt_ids : Array[Int] = []
 
 ///|
 fn get_entry(id : Int) -> Entry? {
@@ -64,25 +84,41 @@ fn get_entry(id : Int) -> Entry? {
 }
 
 ///|
+fn get_stmt(id : Int) -> StmtEntry? {
+  if id < 0 || id >= stmts.length() {
+    None
+  } else {
+    stmts[id]
+  }
+}
+
+///|
+let b64_chars : FixedArray[Char] = [
+  'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P',
+  'Q','R','S','T','U','V','W','X','Y','Z','a','b','c','d','e','f',
+  'g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v',
+  'w','x','y','z','0','1','2','3','4','5','6','7','8','9','+','/',
+]
+
+///|
 fn b64_encode(bytes : Bytes) -> String {
-  let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
   let len = bytes.length()
-  let buf = StringBuilder()
+  let buf = StringBuilder(capacity=((len + 2) / 3) * 4)
   let mut i = 0
   while i < len {
     let b0 = bytes[i].to_int()
     let b1 = if i + 1 < len { bytes[i + 1].to_int() } else { 0 }
     let b2 = if i + 2 < len { bytes[i + 2].to_int() } else { 0 }
     let n = (b0 << 16) | (b1 << 8) | b2
-    buf.write_char(table.get_char((n >> 18) & 63).unwrap())
-    buf.write_char(table.get_char((n >> 12) & 63).unwrap())
+    buf.write_char(b64_chars[(n >> 18) & 63])
+    buf.write_char(b64_chars[(n >> 12) & 63])
     if i + 1 < len {
-      buf.write_char(table.get_char((n >> 6) & 63).unwrap())
+      buf.write_char(b64_chars[(n >> 6) & 63])
     } else {
       buf.write_char('=')
     }
     if i + 2 < len {
-      buf.write_char(table.get_char(n & 63).unwrap())
+      buf.write_char(b64_chars[n & 63])
     } else {
       buf.write_char('=')
     }
@@ -111,28 +147,34 @@ fn b64_val(c : Int) -> Int {
 ///|
 fn b64_decode(s : String) -> Bytes {
   let raw = @utf8.encode(s[:])
-  let vals : Array[Int] = []
-  for i = 0; i < raw.length(); i = i + 1 {
-    let v = b64_val(raw[i].to_int())
-    if v >= 0 {
-      vals.push(v)
+  let n = raw.length()
+  let mut valid = 0
+  for i = 0; i < n; i = i + 1 {
+    if b64_val(raw[i].to_int()) >= 0 {
+      valid = valid + 1
     }
   }
-  let out : Array[Byte] = []
-  let mut i = 0
-  while i + 1 < vals.length() {
-    let a = vals[i]
-    let b = vals[i + 1]
-    out.push(((a << 2) | (b >> 4)).to_byte())
-    if i + 2 < vals.length() {
-      let c = vals[i + 2]
-      out.push((((b & 15) << 4) | (c >> 2)).to_byte())
-      if i + 3 < vals.length() {
-        let d = vals[i + 3]
-        out.push((((c & 3) << 6) | d).to_byte())
+  let out_len = (valid * 3) / 4
+  if out_len == 0 {
+    return b""
+  }
+  let out = FixedArray::make(out_len, b'\\x00')
+  let mut oi = 0
+  let mut acc = 0
+  let mut bits = 0
+  for i = 0; i < n; i = i + 1 {
+    let v = b64_val(raw[i].to_int())
+    if v >= 0 {
+      acc = (acc << 6) | v
+      bits = bits + 6
+      if bits >= 8 {
+        bits = bits - 8
+        if oi < out_len {
+          out[oi] = ((acc >> bits) & 0xFF).to_byte()
+          oi = oi + 1
+        }
       }
     }
-    i = i + 4
   }
   Bytes::from_array(out)
 }
@@ -236,7 +278,7 @@ pub fn db_open() -> Int {
         Err(_) => -1
         Ok(db) => {
           let id = entries.length()
-          entries.push(Some({ sqlite: s, db, snaps: [] }))
+          entries.push(Some({ sqlite: s, db, snaps: [], epoch: 0, stmt_ids: [] }))
           id
         }
       }
@@ -253,7 +295,7 @@ pub fn db_open_b64(b64 : String, read_only : Bool) -> Int {
         Err(_) => -1
         Ok(db) => {
           let id = entries.length()
-          entries.push(Some({ sqlite: s, db, snaps: [] }))
+          entries.push(Some({ sqlite: s, db, snaps: [], epoch: 0, stmt_ids: [] }))
           id
         }
       }
@@ -264,8 +306,156 @@ pub fn db_open_b64(b64 : String, read_only : Bool) -> Int {
 pub fn db_close(db_id : Int) -> Unit {
   match get_entry(db_id) {
     Some(e) => {
+      for sid in e.stmt_ids {
+        match get_stmt(sid) {
+          Some(se) => {
+            if se.epoch == e.epoch {
+              se.stmt.finalize()
+            }
+            stmts[sid] = None
+            free_stmt_ids.push(sid)
+          }
+          None => ()
+        }
+      }
       e.db.close()
       entries[db_id] = None
+    }
+    None => ()
+  }
+}
+
+///|
+fn ensure_stmt_epoch(se : StmtEntry, e : Entry) -> Result[Unit, String] {
+  if se.epoch == e.epoch {
+    return Ok(())
+  }
+  // Memory was rewound by db_restore: NEVER finalize old se.stmt!
+  match e.db.prepare(se.sql) {
+    Err(msg) => Err(msg)
+    Ok(new_stmt) => {
+      se.stmt = new_stmt
+      se.epoch = e.epoch
+      Ok(())
+    }
+  }
+}
+
+///|
+pub fn db_prepare_json(db_id : Int, sql : String) -> String {
+  match get_entry(db_id) {
+    None => err_json("invalid database handle")
+    Some(e) =>
+      match e.db.prepare(sql) {
+        Err(msg) => err_json(msg)
+        Ok(stmt) => {
+          let sid = if free_stmt_ids.length() > 0 {
+            free_stmt_ids.pop().unwrap()
+          } else {
+            let id = stmts.length()
+            stmts.push(None)
+            id
+          }
+          stmts[sid] = Some({ db_id, epoch: e.epoch, sql, stmt })
+          e.stmt_ids.push(sid)
+          Json::object({
+            "ok": Json::boolean(true),
+            "stmtId": Json::number(sid.to_double()),
+          }).stringify()
+        }
+      }
+  }
+}
+
+///|
+pub fn stmt_run_json(stmt_id : Int, params_json : String) -> String {
+  match get_stmt(stmt_id) {
+    None => err_json("invalid statement handle")
+    Some(se) =>
+      match get_entry(se.db_id) {
+        None => err_json("database is closed")
+        Some(e) =>
+          match ensure_stmt_epoch(se, e) {
+            Err(msg) => err_json(msg)
+            Ok(_) => {
+              let _ = se.stmt.reset()
+              let _ = se.stmt.clear_bindings()
+              let res = match bind_params_json(se.stmt, params_json) {
+                Err(msg) => Err(msg)
+                Ok(_) => se.stmt.exec()
+              }
+              let _ = se.stmt.reset()
+              match res {
+                Err(msg) => err_json(msg)
+                Ok(_) =>
+                  Json::object({
+                    "ok": Json::boolean(true),
+                    "changes": Json::number(e.db.changes().to_double()),
+                    "lastInsertRowid": Json::number(e.db.last_insert_rowid().to_double()),
+                  }).stringify()
+              }
+            }
+          }
+      }
+  }
+}
+
+///|
+pub fn stmt_query_json(stmt_id : Int, params_json : String) -> String {
+  match get_stmt(stmt_id) {
+    None => err_json("invalid statement handle")
+    Some(se) =>
+      match get_entry(se.db_id) {
+        None => err_json("database is closed")
+        Some(e) =>
+          match ensure_stmt_epoch(se, e) {
+            Err(msg) => err_json(msg)
+            Ok(_) => {
+              let _ = se.stmt.reset()
+              let _ = se.stmt.clear_bindings()
+              let res = match bind_params_json(se.stmt, params_json) {
+                Err(msg) => Err(msg)
+                Ok(_) => se.stmt.query()
+              }
+              let _ = se.stmt.reset()
+              match res {
+                Err(msg) => err_json(msg)
+                Ok(qr) => {
+                  let cols : Array[Json] = []
+                  for c in qr.columns {
+                    cols.push(Json::string(c))
+                  }
+                  let rows : Array[Json] = []
+                  for r in qr.rows {
+                    let row : Array[Json] = []
+                    for v in r {
+                      row.push(value_to_json(v))
+                    }
+                    rows.push(Json::array(row))
+                  }
+                  Json::object({
+                    "ok": Json::boolean(true),
+                    "columns": Json::array(cols),
+                    "rows": Json::array(rows),
+                  }).stringify()
+                }
+              }
+            }
+          }
+      }
+  }
+}
+
+///|
+pub fn stmt_finalize(stmt_id : Int) -> Unit {
+  match get_stmt(stmt_id) {
+    Some(se) => {
+      match get_entry(se.db_id) {
+        Some(e) => if se.epoch == e.epoch { se.stmt.finalize() }
+        None => ()
+      }
+      stmts[stmt_id] = None
+      free_stmt_ids.push(stmt_id)
     }
     None => ()
   }
@@ -388,6 +578,7 @@ pub fn db_restore(db_id : Int, snap_id : Int) -> Bool {
         false
       } else {
         e.sqlite.restore(e.snaps[snap_id])
+        e.epoch = e.epoch + 1
         true
       }
   }
@@ -439,15 +630,35 @@ export async function buildMoonBitSqlite({
       stdio: "inherit",
       env,
     });
+  } else {
+    try {
+      execFileSync("git", ["fetch", "--depth", "1", "origin", "main"], {
+        cwd: wasm2moonDir,
+        stdio: "ignore",
+        env,
+      });
+      const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wasm2moonDir, env, encoding: "utf8" }).trim();
+      const remoteHead = execFileSync("git", ["rev-parse", "origin/main"], { cwd: wasm2moonDir, env, encoding: "utf8" }).trim();
+      if (localHead !== remoteHead) {
+        console.log(`Updating wasm2moon ${localHead.slice(0, 7)} -> ${remoteHead.slice(0, 7)}`);
+        execFileSync("git", ["reset", "--hard", "origin/main"], {
+          cwd: wasm2moonDir,
+          stdio: "inherit",
+          env,
+        });
+      }
+    } catch (err) {
+      console.warn(`wasm2moon fetch skipped: ${err.message}`);
+    }
   }
 
-  console.log("Building wasm2moon native CLI…");
-  execFileSync(moonBin, ["build", "--target", "native", "cmd/main"], {
+  console.log("Building wasm2moon native CLI (--release)…");
+  execFileSync(moonBin, ["build", "--target", "native", "--release", "cmd/main"], {
     cwd: wasm2moonDir,
     stdio: "inherit",
     env,
   });
-  const cliBin = join(wasm2moonDir, "_build/native/debug/build/cmd/main/main.exe");
+  const cliBin = join(wasm2moonDir, "_build/native/release/build/cmd/main/main.exe");
 
   const wasmDir = join(cacheDir, "sqlite-wasm");
   await mkdir(wasmDir, { recursive: true });

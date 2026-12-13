@@ -134,7 +134,7 @@ def compile_chunk_js(proj_dir, mod_name, chunk_name, rt_core, split_dir, core_de
         return chunk_name, None, funcs
 
     chunk_core = os.path.join(
-        proj_dir, "_build", "js", "debug", "build", chunk_name, f"{chunk_name}.core"
+        proj_dir, "_build", "js", "release", "build", chunk_name, f"{chunk_name}.core"
     )
     mjs_path = os.path.join(split_dir, f"{chunk_name}.mjs")
     if os.path.exists(mjs_path) and os.path.exists(chunk_core):
@@ -165,7 +165,63 @@ def compile_chunk_js(proj_dir, mod_name, chunk_name, rt_core, split_dir, core_de
     return chunk_name, mjs_path, funcs
 
 
+def load_w2m_meta(proj_dir):
+    meta_path = os.path.join(proj_dir, "w2m_meta.json")
+    if not os.path.exists(meta_path):
+        return None
+    with open(meta_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    if raw.get("schema") != 2:
+        return None
+    func_packed = raw.get("funcPacked", [])
+    func_sig_arr = [(p >> 20) if p >= 0 else -1 for p in func_packed]
+    func_slot_arr = [(p & 0xFFFFF) if p >= 0 else 0 for p in func_packed]
+    host_assigns = [(a[0], int(a[1]), a[2]) for a in raw.get("hostAssigns", [])]
+    chunk_assigns = []
+    overridden_fns = set()
+    for a in raw.get("chunkAssigns", []):
+        chunk_assigns.append((a[0], int(a[1]), a[2], a[3]))
+        if len(a) >= 6 and a[5]:
+            overridden_fns.add(a[3])
+    imports_meta = [[x[0], x[1], x[2]] for x in raw.get("imports", [])]
+    globals_init = {}
+    globals_types = raw.get("globalsTypes", {})
+    for g, v in raw.get("globalsInit", {}).items():
+        if isinstance(v, str) and v.endswith("n"):
+            globals_init[g] = int(v[:-1])
+        elif isinstance(v, int):
+            globals_init[g] = v
+    exports_fn = {k: [v[0], int(v[1])] for k, v in raw.get("exportsFn", {}).items()}
+    start_call = tuple(raw["startCall"]) if raw.get("startCall") else None
+    return {
+        "sig_lens": raw.get("sigLengths", {}),
+        "host_assigns": host_assigns,
+        "chunk_assigns": chunk_assigns,
+        "overridden_fns": overridden_fns,
+        "func_packed_arr": func_packed,
+        "func_sig_arr": func_sig_arr,
+        "func_slot_arr": func_slot_arr,
+        "table0": raw.get("table0", []),
+        "data_writes": raw.get("dataWrites", []),
+        "globals_init": globals_init,
+        "globals_types": globals_types,
+        "mem_initial": int(raw.get("memInitial", 1)),
+        "mem_max": int(raw.get("memMax", 65536)),
+        "mem_shared": bool(raw.get("memShared", False)),
+        "imports": imports_meta,
+        "start_call": start_call,
+        "exports_fn": exports_fn,
+        "exports_global": raw.get("exportsGlobal", {}),
+        "call_graph": raw.get("callGraph", {}),
+        "address_taken_by_sig": raw.get("addressTakenBySig", {}),
+    }
+
+
 def parse_register_and_runtime(proj_dir):
+    meta_v2 = load_w2m_meta(proj_dir)
+    if meta_v2 is not None:
+        return meta_v2
+
     with open(os.path.join(proj_dir, "boot", "register.mbt"), "r", encoding="utf-8") as f:
         reg = f.read()
     with open(os.path.join(proj_dir, "rt", "runtime.mbt"), "r", encoding="utf-8") as f:
@@ -177,7 +233,7 @@ def parse_register_and_runtime(proj_dir):
     for m in re.finditer(r"(fn_sig_\d+):\s*FixedArray::make\((\d+),", rt_src):
         sig_lens[m.group(1)] = int(m.group(2))
 
-    m_fs = re.search(r"func_sig:\s*FixedArray::make\((\d+),", rt_src)
+    m_fs = re.search(r"func_(?:packed|sig):\s*FixedArray::make\((\d+),", rt_src)
     num_funcs = int(m_fs.group(1)) if m_fs else 0
     m_tbl = re.search(r"tables\s*:\s*FixedArray\[FixedArray\[Int\]\]\s*=\s*\[\s*FixedArray::make\((\d+),\s*-1\)", rt_src)
     tbl_len = int(m_tbl.group(1)) if m_tbl else 0
@@ -190,7 +246,6 @@ def parse_register_and_runtime(proj_dir):
     for mg in re.finditer(r"mut\s+(g_\d+)\s*:\s*(\w+)", rt_src):
         globals_types[mg.group(1)] = mg.group(2)
 
-    # Parse `// import: "<module>"."<name>"` comments emitted above Host struct fields
     imports_meta = []
     pending_import = None
     in_host_struct = False
@@ -216,6 +271,7 @@ def parse_register_and_runtime(proj_dir):
 
     host_assigns = []
     chunk_assigns = []
+    func_packed_arr = [-1] * num_funcs
     func_sig_arr = [-1] * num_funcs
     func_slot_arr = [0] * num_funcs
     table0 = [-1] * tbl_len
@@ -225,13 +281,26 @@ def parse_register_and_runtime(proj_dir):
 
     for line in reg.splitlines():
         s = line.strip()
+        m = re.match(r"rt\.func_packed\[(\d+)\]\s*=\s*(-?\d+)", s)
+        if m:
+            idx, packed = int(m.group(1)), int(m.group(2))
+            func_packed_arr[idx] = packed
+            if packed >= 0:
+                func_sig_arr[idx] = packed >> 20
+                func_slot_arr[idx] = packed & 0xFFFFF
+            continue
         m = re.match(r"rt\.func_sig\[(\d+)\]\s*=\s*(\d+)", s)
         if m:
-            func_sig_arr[int(m.group(1))] = int(m.group(2))
+            idx, sid = int(m.group(1)), int(m.group(2))
+            func_sig_arr[idx] = sid
+            func_packed_arr[idx] = (sid << 20) | func_slot_arr[idx]
             continue
         m = re.match(r"rt\.func_slot\[(\d+)\]\s*=\s*(\d+)", s)
         if m:
-            func_slot_arr[int(m.group(1))] = int(m.group(2))
+            idx, slot = int(m.group(1)), int(m.group(2))
+            func_slot_arr[idx] = slot
+            if func_sig_arr[idx] >= 0:
+                func_packed_arr[idx] = (func_sig_arr[idx] << 20) | slot
             continue
         m = re.match(r"rt\.(fn_sig_\d+)\[(\d+)\]\s*=\s*rt\.host\.(\w+)", s)
         if m:
@@ -286,6 +355,8 @@ def parse_register_and_runtime(proj_dir):
         "sig_lens": sig_lens,
         "host_assigns": host_assigns,
         "chunk_assigns": chunk_assigns,
+        "overridden_fns": set(),
+        "func_packed_arr": func_packed_arr,
         "func_sig_arr": func_sig_arr,
         "func_slot_arr": func_slot_arr,
         "table0": table0,
@@ -299,6 +370,8 @@ def parse_register_and_runtime(proj_dir):
         "start_call": start_call,
         "exports_fn": exports_fn,
         "exports_global": exports_global,
+        "call_graph": None,
+        "address_taken_by_sig": None,
     }
 
 
@@ -340,17 +413,170 @@ def apply_shared_atomics(split_dir, built_chunks):
     return patched_count
 
 
+DATAVIEW_MEMORY_BODY = {
+    "load_i32": "  if ({s}.dv) return {s}.dv.getInt32({a}, true);\n",
+    "load_i32_unchecked": "  if ({s}.dv) return {s}.dv.getInt32({a}, true);\n",
+    "load_i16_u": "  if ({s}.dv) return {s}.dv.getUint16({a}, true);\n",
+    "load_i16_u_unchecked": "  if ({s}.dv) return {s}.dv.getUint16({a}, true);\n",
+    "load_i16_s": "  if ({s}.dv) return {s}.dv.getInt16({a}, true);\n",
+    "load_i16_s_unchecked": "  if ({s}.dv) return {s}.dv.getInt16({a}, true);\n",
+    "load_i64": "  if ({s}.dv) return {s}.dv.getBigInt64({a}, true);\n",
+    "load_i64_unchecked": "  if ({s}.dv) return {s}.dv.getBigInt64({a}, true);\n",
+    "load_i64_32_u": "  if ({s}.dv) return BigInt({s}.dv.getUint32({a}, true));\n",
+    "load_i64_32_u_unchecked": "  if ({s}.dv) return BigInt({s}.dv.getUint32({a}, true));\n",
+    "load_i64_32_s": "  if ({s}.dv) return BigInt({s}.dv.getInt32({a}, true));\n",
+    "load_i64_32_s_unchecked": "  if ({s}.dv) return BigInt({s}.dv.getInt32({a}, true));\n",
+    "load_f32": "  if ({s}.dv) return {s}.dv.getFloat32({a}, true);\n",
+    "load_f32_unchecked": "  if ({s}.dv) return {s}.dv.getFloat32({a}, true);\n",
+    "load_f64": "  if ({s}.dv) return {s}.dv.getFloat64({a}, true);\n",
+    "load_f64_unchecked": "  if ({s}.dv) return {s}.dv.getFloat64({a}, true);\n",
+    "store_16": "  if ({s}.dv) {{ {s}.dv.setUint16({a}, {v}, true); return; }}\n",
+    "store_16_unchecked": "  if ({s}.dv) {{ {s}.dv.setUint16({a}, {v}, true); return; }}\n",
+    "store_i32": "  if ({s}.dv) {{ {s}.dv.setInt32({a}, {v}, true); return; }}\n",
+    "store_i32_unchecked": "  if ({s}.dv) {{ {s}.dv.setInt32({a}, {v}, true); return; }}\n",
+    "store_i64": "  if ({s}.dv) {{ {s}.dv.setBigInt64({a}, {v}, true); return; }}\n",
+    "store_i64_unchecked": "  if ({s}.dv) {{ {s}.dv.setBigInt64({a}, {v}, true); return; }}\n",
+    "store_f32": "  if ({s}.dv) {{ {s}.dv.setFloat32({a}, {v}, true); return; }}\n",
+    "store_f32_unchecked": "  if ({s}.dv) {{ {s}.dv.setFloat32({a}, {v}, true); return; }}\n",
+    "store_f64": "  if ({s}.dv) {{ {s}.dv.setFloat64({a}, {v}, true); return; }}\n",
+    "store_f64_unchecked": "  if ({s}.dv) {{ {s}.dv.setFloat64({a}, {v}, true); return; }}\n",
+}
+
+
+def apply_dataview_memory(split_dir, built_chunks):
+    """Patch compiled `Memory::load_*` / `Memory::store_*` methods in chunk ESM
+    files to use `self.dv` (DataView little-endian) directly, and refresh
+    `self.dv` inside `Memory::grow` after replacing `self.data`.
+    """
+    mem_fn_re = re.compile(
+        r"^function (_M0MP\w+6Memory\d+([a-z0-9_]+))\(([^)]*)\)\s*\{\s*$"
+    )
+    grow_update_re = re.compile(r"^(\s*)([a-zA-Z0-9_$]+)\.byte_len\s*=\s*")
+    patched = 0
+    for cname in built_chunks:
+        p = os.path.join(split_dir, f"{cname}.mjs")
+        with open(p, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        out_lines = []
+        changed = False
+        in_grow = False
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            out_lines.append(line)
+            m = mem_fn_re.match(line)
+            if m:
+                method_name = m.group(2).replace("__", "_")
+                params = [param.strip() for param in m.group(3).split(",") if param.strip()]
+                in_grow = method_name == "grow"
+                tmpl = DATAVIEW_MEMORY_BODY.get(method_name)
+                if tmpl and len(params) >= 2:
+                    s_p = params[0]
+                    a_p = params[1]
+                    v_p = params[2] if len(params) >= 3 else ""
+                    guard = tmpl.format(s=s_p, a=a_p, v=v_p)
+                    if i + 1 >= len(lines) or lines[i + 1] != guard:
+                        out_lines.append(guard)
+                        changed = True
+                        patched += 1
+            elif in_grow:
+                if line.startswith("}"):
+                    in_grow = False
+                else:
+                    mg = grow_update_re.match(line)
+                    if mg:
+                        indent, s_p = mg.group(1), mg.group(2)
+                        dv_line = f"{indent}{s_p}.dv = new DataView({s_p}.data.buffer, {s_p}.data.byteOffset, {s_p}.data.byteLength);\n"
+                        if i + 1 >= len(lines) or lines[i + 1] != dv_line:
+                            out_lines.append(dv_line)
+                            changed = True
+                            patched += 1
+            i += 1
+        if changed:
+            with open(p, "w", encoding="utf-8") as f:
+                f.writelines(out_lines)
+    return patched
+
+
+def _rewrite_call_in_expr(line, target_sym, await_mode):
+    """Rewrite all occurrences of `target_sym(...)` in `line` using balanced
+    parenthesis matching. `await_mode` is 'await' (always await) or 'maybe'.
+    """
+    out = []
+    pos = 0
+    n = len(line)
+    tlen = len(target_sym)
+    changed = False
+    while pos < n:
+        idx = line.find(target_sym, pos)
+        if idx == -1:
+            out.append(line[pos:])
+            break
+        left_ok = idx == 0 or not (line[idx - 1].isalnum() or line[idx - 1] in "_$.")
+        after = idx + tlen
+        if left_ok and after < n and line[after] == "(":
+            # Avoid double-awaiting
+            prefix = line[:idx].rstrip()
+            if prefix.endswith("await"):
+                out.append(line[pos : after + 1])
+                pos = after + 1
+                continue
+            depth = 0
+            j = after
+            in_str = None
+            while j < n:
+                ch = line[j]
+                if in_str:
+                    if ch == "\\":
+                        j += 2
+                        continue
+                    if ch == in_str:
+                        in_str = None
+                else:
+                    if ch in ('"', "'", "`"):
+                        in_str = ch
+                    elif ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                j += 1
+            if j < n and depth == 0:
+                call_txt = line[idx : j + 1]
+                out.append(line[pos:idx])
+                out.append(f"(await {call_txt})")
+                pos = j + 1
+                changed = True
+                continue
+        out.append(line[pos : idx + 1])
+        pos = idx + 1
+    return ("".join(out), changed)
+
+
 def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None):
+    """Typed Call-Graph Least Fixed-Point Async Coloring + --release JS rewriter
+    + cross-chunk direct ESM import optimization + post-transform validator.
+    Returns (async_count, async_sig_slots).
+    """
     if suspending_imports is None:
         suspending_imports = SUSPENDING_IMPORTS
+
     sig_slot_to_fn = {}
+    sig_slot_to_chunk_fn = {}
+    overridden_fns = meta.get("overridden_fns", set())
+    suspending_host_fns = set()
     suspending_keys = set()
     for sig, slot, hname in meta["host_assigns"]:
-        sig_slot_to_fn[(sig, slot)] = f"host.{hname}"
+        sym = f"host.{hname}"
+        sig_slot_to_fn[(sig, slot)] = sym
         if hname in suspending_imports:
+            suspending_host_fns.add(sym)
             suspending_keys.add((sig, slot))
-    for sig, slot, _, fname in meta["chunk_assigns"]:
+    for sig, slot, cname, fname in meta["chunk_assigns"]:
         sig_slot_to_fn[(sig, slot)] = fname
+        if fname not in overridden_fns:
+            sig_slot_to_chunk_fn[(sig, slot)] = (cname, fname)
 
     fn_def_re = re.compile(r"^(?:async )?function _M0FP\w+chunk__\d+\d+f__(\d+)\(")
     same_chunk_call_re = re.compile(r"_M0FP\w+chunk__\d+\d+f__(\d+)\(")
@@ -358,55 +584,130 @@ def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None
     func_slot_re = re.compile(r"^\s*const (_func(?:\$\d+)?)\s*=\s*(\d+) >>> 0 < (_tmp(?:\$\d+)?)\.length")
     func_ind_re = re.compile(r"^\s*const (_func(?:\$\d+)?)\s*=\s*")
 
-    callers_of = defaultdict(set)
-    indirect_callers = set()
+    call_graph = meta.get("call_graph")
+    address_taken_by_sig = meta.get("address_taken_by_sig")
 
-    for cname in built_chunks:
-        p = os.path.join(split_dir, f"{cname}.mjs")
-        with open(p, "r", encoding="utf-8") as f:
-            cur_fn = None
-            tmp_to_sig = {}
-            for line in f:
-                m = fn_def_re.match(line)
-                if m:
-                    cur_fn = f"f_{m.group(1)}"
-                    tmp_to_sig.clear()
-                    continue
-                if not cur_fn:
-                    continue
-                ms = tmp_sig_re.match(line)
-                if ms:
-                    tmp_to_sig[ms.group(1)] = ms.group(2)
-                    continue
-                mf = func_slot_re.match(line)
-                if mf:
-                    callee = sig_slot_to_fn.get((tmp_to_sig.get(mf.group(3)), int(mf.group(2))))
-                    if callee:
-                        callers_of[callee].add(cur_fn)
-                    continue
-                if func_ind_re.match(line):
-                    indirect_callers.add(cur_fn)
-                    continue
-                for sc in same_chunk_call_re.finditer(line):
-                    callers_of[f"f_{sc.group(1)}"].add(cur_fn)
+    if call_graph is not None and address_taken_by_sig is not None:
+        # Step 1: Exact Typed Call-Graph Least Fixed-Point from w2m_meta.json
+        fn_to_taken_sigs = defaultdict(set)
+        async_sigs = set()
+        for sig, syms in address_taken_by_sig.items():
+            for sym in syms:
+                fn_to_taken_sigs[sym].add(sig)
+                if sym in suspending_host_fns:
+                    async_sigs.add(sig)
 
-    async_fns = set(indirect_callers)
-    q = deque(list(indirect_callers) + [f"host.{h}" for h in suspending_imports])
-    while q:
-        node = q.popleft()
-        for caller in callers_of.get(node, ()):
-            if caller not in async_fns:
-                async_fns.add(caller)
-                q.append(caller)
+        async_fns = set()
+        changed = True
+        while changed:
+            changed = False
+            for fname, entry in call_graph.items():
+                if fname in async_fns:
+                    continue
+                is_a = False
+                for callee in entry.get("direct", ()):
+                    if callee in suspending_host_fns or callee in async_fns:
+                        is_a = True
+                        break
+                if not is_a:
+                    for isig in entry.get("indirectSigs", ()):
+                        if isig in async_sigs:
+                            is_a = True
+                            break
+                if is_a:
+                    async_fns.add(fname)
+                    for sig in fn_to_taken_sigs.get(fname, ()):
+                        async_sigs.add(sig)
+                    changed = True
+
+        # Also scan compiled JS in case moonc --release inlined a small async helper
+        js_callers_of = defaultdict(set)
+        for cname in built_chunks:
+            p = os.path.join(split_dir, f"{cname}.mjs")
+            with open(p, "r", encoding="utf-8") as f:
+                cur_fn = None
+                tmp_to_sig = {}
+                for line in f:
+                    m = fn_def_re.match(line)
+                    if m:
+                        cur_fn = f"f_{m.group(1)}"
+                        tmp_to_sig.clear()
+                        continue
+                    if not cur_fn:
+                        continue
+                    ms = tmp_sig_re.match(line)
+                    if ms:
+                        tmp_to_sig[ms.group(1)] = ms.group(2)
+                        continue
+                    mf = func_slot_re.match(line)
+                    if mf:
+                        callee = sig_slot_to_fn.get((tmp_to_sig.get(mf.group(3)), int(mf.group(2))))
+                        if callee:
+                            js_callers_of[callee].add(cur_fn)
+                        continue
+                    for sc in same_chunk_call_re.finditer(line):
+                        js_callers_of[f"f_{sc.group(1)}"].add(cur_fn)
+
+        q = deque(list(async_fns) + list(suspending_host_fns))
+        while q:
+            node = q.popleft()
+            for caller in js_callers_of.get(node, ()):
+                if caller not in async_fns:
+                    async_fns.add(caller)
+                    q.append(caller)
+    else:
+        # Legacy fallback without w2m_meta.json
+        callers_of = defaultdict(set)
+        indirect_callers = set()
+        for cname in built_chunks:
+            p = os.path.join(split_dir, f"{cname}.mjs")
+            with open(p, "r", encoding="utf-8") as f:
+                cur_fn = None
+                tmp_to_sig = {}
+                for line in f:
+                    m = fn_def_re.match(line)
+                    if m:
+                        cur_fn = f"f_{m.group(1)}"
+                        tmp_to_sig.clear()
+                        continue
+                    if not cur_fn:
+                        continue
+                    ms = tmp_sig_re.match(line)
+                    if ms:
+                        tmp_to_sig[ms.group(1)] = ms.group(2)
+                        continue
+                    mf = func_slot_re.match(line)
+                    if mf:
+                        callee = sig_slot_to_fn.get((tmp_to_sig.get(mf.group(3)), int(mf.group(2))))
+                        if callee:
+                            callers_of[callee].add(cur_fn)
+                        continue
+                    if func_ind_re.match(line):
+                        indirect_callers.add(cur_fn)
+                        continue
+                    for sc in same_chunk_call_re.finditer(line):
+                        callers_of[f"f_{sc.group(1)}"].add(cur_fn)
+        async_fns = set(indirect_callers)
+        async_sigs = set(meta["sig_lens"].keys())
+        q = deque(list(indirect_callers) + list(suspending_host_fns))
+        while q:
+            node = q.popleft()
+            for caller in callers_of.get(node, ()):
+                if caller not in async_fns:
+                    async_fns.add(caller)
+                    q.append(caller)
 
     async_sig_slots = set(suspending_keys)
     for sig, slot, _, fname in meta["chunk_assigns"]:
         if fname in async_fns:
             async_sig_slots.add((sig, slot))
 
-    call_re = re.compile(r"^(\s*)(?:([a-zA-Z0-9_$]+\.val)\s*=\s*)?(_func(?:\$\d+)?)\((.*)\);$")
+    # Step 2: Transform chunk ESM files (async/await + direct cross-chunk ESM imports)
+    stmt_call_re = re.compile(
+        r"^(\s*)(?:((?:const |let )?[a-zA-Z0-9_$.]+)\s*=\s*|return\s+)?(_func(?:\$\d+)?)\((.*)\);$"
+    )
     sc_stmt_re = re.compile(
-        r"^(\s*)(?:([a-zA-Z0-9_$]+\.val)\s*=\s*)?(_M0FP\w+chunk__\d+\d+f__(\d+))\((.*)\);$"
+        r"^(\s*)(?:((?:const |let )?[a-zA-Z0-9_$.]+)\s*=\s*|return\s+)?(_M0FP\w+chunk__\d+\d+f__(\d+))\((.*)\);$"
     )
 
     for cname in built_chunks:
@@ -415,67 +716,137 @@ def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None
             lines = f.readlines()
         out_lines = []
         in_async = False
+        cur_fn = None
         tmp_to_sig = {}
         func_is_async = {}
+        func_direct_alias = {}
+        needed_imports = defaultdict(set)  # target_chunk -> set of fname
+
         for line in lines:
             m = fn_def_re.match(line)
             if m:
-                fname = f"f_{m.group(1)}"
-                in_async = fname in async_fns
+                cur_fn = f"f_{m.group(1)}"
+                in_async = cur_fn in async_fns
                 tmp_to_sig.clear()
                 func_is_async.clear()
+                func_direct_alias.clear()
                 if in_async and not line.startswith("async "):
                     line = "async " + line
                 out_lines.append(line)
                 continue
+
+            ms = tmp_sig_re.match(line)
+            if ms:
+                tmp_to_sig[ms.group(1)] = ms.group(2)
+                out_lines.append(line)
+                continue
+
+            mf = func_slot_re.match(line)
+            if mf:
+                fvar, slot_i, tvar = mf.group(1), int(mf.group(2)), mf.group(3)
+                sig_name = tmp_to_sig.get(tvar)
+                func_is_async[fvar] = (sig_name, slot_i) in async_sig_slots
+                target = sig_slot_to_chunk_fn.get((sig_name, slot_i))
+                if target and target[0] != cname:
+                    tchunk, tfname = target
+                    needed_imports[tchunk].add(tfname)
+                    func_direct_alias[fvar] = f"_xf_{tfname}"
+                    continue  # elide rt.fn_sig_K[slot] bounds check & lookup!
+                out_lines.append(line)
+                continue
+
+            mfi = func_ind_re.match(line)
+            if mfi:
+                # Indirect call: only async if its signature is in async_sigs!
+                fvar = mfi.group(1)
+                # Find which _tmp variable is referenced in this line
+                is_ind_async = False
+                for tvar, sig_name in tmp_to_sig.items():
+                    if tvar in line and sig_name in async_sigs:
+                        is_ind_async = True
+                        break
+                func_is_async[fvar] = is_ind_async
+                out_lines.append(line)
+                continue
+
+            # Rewrite direct cross-chunk call aliases even in sync functions
+            if func_direct_alias:
+                for fvar, alias in func_direct_alias.items():
+                    if fvar + "(" in line:
+                        line = line.replace(fvar + "(", alias + "(")
+
             if in_async:
-                ms = tmp_sig_re.match(line)
-                if ms:
-                    tmp_to_sig[ms.group(1)] = ms.group(2)
-                    out_lines.append(line)
-                    continue
-                mf = func_slot_re.match(line)
-                if mf:
-                    fvar, slot_i, tvar = mf.group(1), int(mf.group(2)), mf.group(3)
-                    func_is_async[fvar] = (tmp_to_sig.get(tvar), slot_i) in async_sig_slots
-                    out_lines.append(line)
-                    continue
-                mfi = func_ind_re.match(line)
-                if mfi:
-                    func_is_async[mfi.group(1)] = True
-                    out_lines.append(line)
-                    continue
-                mc = call_re.match(line)
+                mc = stmt_call_re.match(line)
                 if mc:
                     indent, lhs, fvar, args = mc.groups()
-                    if func_is_async.get(fvar, True):
-                        if lhs:
-                            out_lines.append(
-                                f"{indent}{{ const _r = {fvar}({args}); {lhs} = _r instanceof Promise ? await _r : _r; }}\n"
-                            )
+                    if func_is_async.get(fvar, False):
+                        if line.lstrip().startswith("return "):
+                            out_lines.append(f"{indent}return await {fvar}({args});\n")
+                        elif lhs:
+                            if lhs.startswith("const ") or lhs.startswith("let "):
+                                out_lines.append(f"{indent}{lhs} = await {fvar}({args});\n")
+                            else:
+                                out_lines.append(
+                                    f"{indent}{{ const _r = {fvar}({args}); {lhs} = _r instanceof Promise ? await _r : _r; }}\n"
+                                )
                         else:
                             out_lines.append(
                                 f"{indent}{{ const _r = {fvar}({args}); if (_r instanceof Promise) await _r; }}\n"
                             )
                         continue
+                # Also check direct alias calls that are async
+                rewrote_alias = False
+                for fvar, alias in func_direct_alias.items():
+                    if func_is_async.get(fvar, False) and alias + "(" in line:
+                        new_line, chg = _rewrite_call_in_expr(line, alias, "await")
+                        if chg:
+                            line = new_line
+                            rewrote_alias = True
+                if rewrote_alias:
+                    out_lines.append(line)
+                    continue
+
                 msc = sc_stmt_re.match(line)
                 if msc:
                     indent, lhs, fn_sym, fn_num, args = msc.groups()
                     if f"f_{fn_num}" in async_fns:
-                        if lhs:
-                            out_lines.append(
-                                f"{indent}{{ const _r = {fn_sym}({args}); {lhs} = _r instanceof Promise ? await _r : _r; }}\n"
-                            )
+                        if line.lstrip().startswith("return "):
+                            out_lines.append(f"{indent}return await {fn_sym}({args});\n")
+                        elif lhs:
+                            if lhs.startswith("const ") or lhs.startswith("let "):
+                                out_lines.append(f"{indent}{lhs} = await {fn_sym}({args});\n")
+                            else:
+                                out_lines.append(
+                                    f"{indent}{{ const _r = {fn_sym}({args}); {lhs} = _r instanceof Promise ? await _r : _r; }}\n"
+                                )
                         else:
                             out_lines.append(
                                 f"{indent}{{ const _r = {fn_sym}({args}); if (_r instanceof Promise) await _r; }}\n"
                             )
                         continue
+
+                # Fallback subexpression rewriter for any nested async calls in --release output
+                for fvar, is_a in func_is_async.items():
+                    if is_a and fvar + "(" in line:
+                        line, _ = _rewrite_call_in_expr(line, fvar, "await")
+                for sc in list(same_chunk_call_re.finditer(line)):
+                    if f"f_{sc.group(1)}" in async_fns:
+                        sym = sc.group(0)[:-1]
+                        line, _ = _rewrite_call_in_expr(line, sym, "await")
+
             out_lines.append(line)
+
+        if needed_imports:
+            imp_lines = []
+            for tchunk in sorted(needed_imports.keys()):
+                specs = ", ".join(f"{fn} as _xf_{fn}" for fn in sorted(needed_imports[tchunk]))
+                imp_lines.append(f'import {{ {specs} }} from "./{tchunk}.mjs";\n')
+            out_lines = imp_lines + out_lines
+
         with open(p, "w", encoding="utf-8") as f:
             f.writelines(out_lines)
 
-    return len(async_fns)
+    return len(async_fns), async_sig_slots
 
 
 def extract_wasm_custom_sections(wasm_path, split_dir):
@@ -599,7 +970,9 @@ export function createSharedAtomics(memData) {
 """.strip()
 
 
-def generate_index_js(chunks, meta, async_mode, runtime_mode=False):
+def generate_index_js(chunks, meta, async_mode, runtime_mode=False, async_exports=None):
+    if async_exports is None:
+        async_exports = []
     lines = [
         "// Auto-generated by scripts/aot/build_split_js.py — wasm2moon Split-ESM runtime",
     ]
@@ -619,6 +992,7 @@ def generate_index_js(chunks, meta, async_mode, runtime_mode=False):
     if async_mode or runtime_mode:
         lines.append("")
         lines.append(f"export const ASYNC_MODE = {'true' if async_mode else 'false'};")
+        lines.append("export const ASYNC_EXPORTS = " + json.dumps(sorted(async_exports)) + ";")
         lines.append(f"export const MEM_INITIAL_PAGES = {meta['mem_initial']};")
         lines.append(f"export const MEM_MAX_PAGES = {meta['mem_max']};")
         lines.append(f"export const MEM_SHARED = {'true' if meta.get('mem_shared') else 'false'};")
@@ -627,6 +1001,7 @@ def generate_index_js(chunks, meta, async_mode, runtime_mode=False):
         lines.append("export const globalsInit = " + json.dumps(meta["globals_init"]) + ";")
         lines.append("export const globalsTypes = " + json.dumps(meta["globals_types"]) + ";")
         lines.append("export const dataWrites = " + json.dumps(meta["data_writes"]) + ";")
+        lines.append("export const funcPacked = new Int32Array(" + json.dumps(meta.get("func_packed_arr", [])) + ");")
         lines.append("export const funcSig = new Int32Array(" + json.dumps(meta["func_sig_arr"]) + ");")
         lines.append("export const funcSlot = new Int32Array(" + json.dumps(meta["func_slot_arr"]) + ");")
         lines.append("export const table0 = new Int32Array(" + json.dumps(meta["table0"]) + ");")
@@ -640,7 +1015,13 @@ def generate_index_js(chunks, meta, async_mode, runtime_mode=False):
         lines.append("    ? (memory instanceof Uint8Array ? memory : new Uint8Array(memory.buffer))")
         lines.append("    : new Uint8Array(MEM_INITIAL_PAGES * 65536);")
         lines.append('  const isShared = typeof SharedArrayBuffer !== "undefined" && memData.buffer instanceof SharedArrayBuffer;')
-        lines.append("  const memObj = { data: memData, pages: Math.floor(memData.byteLength / 65536), max_pages: Math.max(MEM_MAX_PAGES, Math.floor(memData.byteLength / 65536)) };")
+        lines.append("  const memObj = {")
+        lines.append("    data: memData,")
+        lines.append("    pages: Math.floor(memData.byteLength / 65536),")
+        lines.append("    byte_len: memData.byteLength,")
+        lines.append("    max_pages: Math.max(MEM_MAX_PAGES, Math.floor(memData.byteLength / 65536)),")
+        lines.append("    dv: new DataView(memData.buffer, memData.byteOffset, memData.byteLength),")
+        lines.append("  };")
         lines.append("  if (isShared) memObj.atomics = createSharedAtomics(memData);")
         lines.append("  const rt = {")
         lines.append("    mem: memObj,")
@@ -648,6 +1029,7 @@ def generate_index_js(chunks, meta, async_mode, runtime_mode=False):
         lines.append("    tables: [table0.slice()],")
         lines.append("    data_segs: [],")
         lines.append("    elem_segs: [[]],")
+        lines.append("    func_packed: funcPacked,")
         lines.append("    func_sig: funcSig,")
         lines.append("    func_slot: funcSlot,")
         for g, v in sorted(meta["globals_init"].items()):
@@ -709,18 +1091,18 @@ def main():
     print(f"[split-js] Project: {mod_name} ({len(chunks)} chunks, async={args.async_mode}) -> {split_dir}")
 
     t0 = time.time()
-    rt_core = os.path.join(proj_dir, "_build", "js", "debug", "build", "rt", "rt.core")
+    rt_core = os.path.join(proj_dir, "_build", "js", "release", "build", "rt", "rt.core")
     stale_pkgs = []
     if not os.path.exists(rt_core):
         stale_pkgs.append("rt")
     for c in chunks:
-        c_core = os.path.join(proj_dir, "_build", "js", "debug", "build", c, f"{c}.core")
+        c_core = os.path.join(proj_dir, "_build", "js", "release", "build", c, f"{c}.core")
         c_src = os.path.join(proj_dir, c, "funcs.mbt")
         if not os.path.exists(c_core) or os.path.getmtime(c_core) < os.path.getmtime(c_src):
             stale_pkgs.append(c)
     if stale_pkgs:
-        print(f"[split-js] Building {len(stale_pkgs)} missing/stale JS .core files...")
-        run(["moon", "build", "--target", "js", *stale_pkgs], cwd=proj_dir)
+        print(f"[split-js] Building {len(stale_pkgs)} missing/stale JS --release .core files...")
+        run(["moon", "build", "--target", "js", "--release", *stale_pkgs], cwd=proj_dir)
 
     core_deps = [
         os.path.join(JS_CORE_DIR, pkg, f"{pkg}.core")
@@ -729,7 +1111,7 @@ def main():
     ]
 
     print(f"[split-js] Compiling {len(chunks)} chunks independently to ESM .mjs ...")
-    workers = min(4, os.cpu_count() or 2)
+    workers = min(8, os.cpu_count() or 2)
     built_chunks = []
     total_funcs = 0
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -750,6 +1132,7 @@ def main():
     built_chunks.sort()
     n_assigns = 0
     async_count = 0
+    async_exports = []
     atomic_count = 0
     reg_mbt_path = os.path.join(proj_dir, "boot", "register.mbt")
     if os.path.exists(reg_mbt_path):
@@ -760,17 +1143,25 @@ def main():
             atomic_count = apply_shared_atomics(split_dir, built_chunks)
             if atomic_count:
                 print(f"[split-js] Patched {atomic_count} Memory::atomic_* methods for SharedArrayBuffer Atomics")
+            dv_count = apply_dataview_memory(split_dir, built_chunks)
+            if dv_count:
+                print(f"[split-js] Patched {dv_count} Memory::* methods for DataView direct access")
         if args.async_mode:
-            print("[split-js] Applying selective async/await transformation...")
-            async_count = apply_selective_async(
+            print("[split-js] Applying typed least fixed-point async/await transformation...")
+            async_count, async_sig_slots = apply_selective_async(
                 split_dir, built_chunks, meta, suspending_imports=suspending_imports
             )
-            print(f"  colored {async_count}/{total_funcs} functions as async ({time.time() - t0:.1f}s)")
+            for exp_name, (esig, eslot) in sorted(meta["exports_fn"].items()):
+                if (esig, eslot) in async_sig_slots:
+                    async_exports.append(exp_name)
+            print(f"  colored {async_count}/{total_funcs} functions as async, {len(async_exports)}/{len(meta['exports_fn'])} exports async ({time.time() - t0:.1f}s)")
         if emit_runtime:
             data_bin = os.path.join(proj_dir, "data.bin")
             if os.path.exists(data_bin):
                 shutil.copy2(data_bin, os.path.join(split_dir, "data.bin"))
-        index_js, n_assigns = generate_index_js(built_chunks, meta, args.async_mode, args.runtime_mode)
+        index_js, n_assigns = generate_index_js(
+            built_chunks, meta, args.async_mode, args.runtime_mode, async_exports=async_exports
+        )
         with open(os.path.join(split_dir, "index.mjs"), "w", encoding="utf-8") as f:
             f.write(index_js)
 
@@ -783,6 +1174,7 @@ def main():
         "module": mod_name,
         "format": "wasm2moon-split-esm-async" if args.async_mode else "wasm2moon-split-esm",
         "async": args.async_mode,
+        "asyncExports": async_exports,
         "asyncFuncs": async_count,
         "sharedMemory": bool(meta.get("mem_shared")) if os.path.exists(reg_mbt_path) else False,
         "atomicMethodsPatched": atomic_count,
