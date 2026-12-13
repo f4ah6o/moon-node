@@ -752,6 +752,7 @@ def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None
                     needed_imports[tchunk].add(tfname)
                     func_direct_alias[fvar] = f"_xf_{tfname}"
                     continue  # elide rt.fn_sig_K[slot] bounds check & lookup!
+                func_direct_alias.pop(fvar, None)
                 out_lines.append(line)
                 continue
 
@@ -759,10 +760,11 @@ def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None
             if mfi:
                 # Indirect call: only async if its signature is in async_sigs!
                 fvar = mfi.group(1)
-                # Find which _tmp variable is referenced in this line
+                func_direct_alias.pop(fvar, None)
+                # Find which _tmp variable is referenced in this line (exact identifier)
                 is_ind_async = False
                 for tvar, sig_name in tmp_to_sig.items():
-                    if tvar in line and sig_name in async_sigs:
+                    if sig_name in async_sigs and re.search(rf"(?<![\w$]){re.escape(tvar)}(?![\w$])", line):
                         is_ind_async = True
                         break
                 func_is_async[fvar] = is_ind_async
@@ -773,7 +775,7 @@ def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None
             if func_direct_alias:
                 for fvar, alias in func_direct_alias.items():
                     if fvar + "(" in line:
-                        line = line.replace(fvar + "(", alias + "(")
+                        line = re.sub(rf"(?<![\w$]){re.escape(fvar)}\(", alias + "(", line)
 
             if in_async:
                 mc = stmt_call_re.match(line)
@@ -795,16 +797,9 @@ def apply_selective_async(split_dir, built_chunks, meta, suspending_imports=None
                             )
                         continue
                 # Also check direct alias calls that are async
-                rewrote_alias = False
                 for fvar, alias in func_direct_alias.items():
                     if func_is_async.get(fvar, False) and alias + "(" in line:
-                        new_line, chg = _rewrite_call_in_expr(line, alias, "await")
-                        if chg:
-                            line = new_line
-                            rewrote_alias = True
-                if rewrote_alias:
-                    out_lines.append(line)
-                    continue
+                        line, _ = _rewrite_call_in_expr(line, alias, "await")
 
                 msc = sc_stmt_re.match(line)
                 if msc:

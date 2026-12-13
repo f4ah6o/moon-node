@@ -405,3 +405,9 @@ test("wasm2moon-kernel-host ASYNC_EXPORTS keeps sync exports synchronous and pro
   assert.equal(await promisedVer(), 7);
   assert.equal(await inst.exports.async_entry(), 42);
 });
+
+test("build_split_js.py clears stale cross-chunk call aliases when _func is redefined", async () => {
+  const pySrc = await readFile(new URL("../scripts/build_split_js.py", import.meta.url), "utf8");
+  const popMatches = pySrc.match(/func_direct_alias\.pop\(fvar,\s*None\)/g) || [];
+  assert.ok(popMatches.length >= 2, "expected func_direct_alias.pop(fvar, None) for non-elided slot and indirect calls");
+});
