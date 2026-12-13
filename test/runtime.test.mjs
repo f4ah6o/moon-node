@@ -14,6 +14,7 @@ import { parseApkIndex, resolveClosure } from "../scripts/fetch-alpine-node.mjs"
 import { DEMO_PACKAGES } from "../scripts/fetch-demo-packages.mjs";
 import { stripElf64Le } from "../scripts/strip-elf.mjs";
 import { createNodeSqliteAdapter, dispatchMoonBitSqliteRpc } from "../src/node-sqlite-adapter.mjs";
+import { createWasm2MoonModule, installWasm2MoonRuntime } from "../src/wasm2moon-kernel-host.mjs";
 
 function streamOf(bytes) {
   const buf = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
@@ -264,4 +265,57 @@ test("createMoonNodeCommands wires moon-node-sqlite AF_VSOCK RPC to MoonBit SQLi
   assert.equal(run.lastInsertRowid, 1);
   assert.equal(dispatchMoonBitSqliteRpc(bridge, { op: "close", dbId: opened.dbId }).ok, true);
   assert.equal(traces.length, 3);
+});
+
+test("selectKernelEngine honors explicit preferredEngine overrides", () => {
+  const withJspi = { WebAssembly: { Suspending: function Suspending() {} } };
+  const noJspi = { WebAssembly: {} };
+
+  assert.equal(
+    selectKernelEngine(withJspi, { preferredEngine: "wasm2moon-split-esm" }).engine,
+    "wasm2moon-split-esm",
+  );
+  assert.equal(
+    selectKernelEngine(withJspi, { preferredEngine: "unkernel-wasm-jspi" }).engine,
+    "unkernel-wasm-jspi",
+  );
+  assert.equal(
+    selectKernelEngine(noJspi, { preferredEngine: "unkernel-wasm-jspi" }).engine,
+    "wasm2moon-split-esm",
+  );
+});
+
+test("wasm2moon-kernel-host wraps Split-ESM module and instantiates without executing Wasm", async () => {
+  installWasm2MoonRuntime();
+  const splitIndex = {
+    ASYNC_MODE: true,
+    IMPORTS: [["env", "add_one", "env_add_one"]],
+    EXPORTS: { run: ["fn_sig_0", 0] },
+    GLOBAL_EXPORTS: { magic: "g_0" },
+    createRuntime({ host }) {
+      const rt = {
+        mem: { data: new Uint8Array(65536) },
+        g_0: 7,
+        fn_sig_0: [async (_rt, x) => (await host.env_add_one(_rt, x)) * 2],
+      };
+      return rt;
+    },
+  };
+  const custom = new TextEncoder().encode("console=ttyS0");
+  const mod = createWasm2MoonModule({
+    splitIndex,
+    customSections: { "unkernel.cmdline": custom },
+  });
+
+  const secs = WebAssembly.Module.customSections(mod, "unkernel.cmdline");
+  assert.equal(secs.length, 1);
+  assert.equal(new TextDecoder().decode(new Uint8Array(secs[0])), "console=ttyS0");
+  assert.ok(WebAssembly.Module.imports(mod).some((i) => i.module === "env" && i.name === "add_one"));
+  assert.ok(WebAssembly.Module.exports(mod).some((e) => e.name === "run" && e.kind === "function"));
+
+  const suspendingAdd = new WebAssembly.Suspending(async (x) => x + 1);
+  const inst = await WebAssembly.instantiate(mod, { env: { add_one: suspendingAdd } });
+  const run = WebAssembly.promising(inst.exports.run);
+  assert.equal(await run(20), 42);
+  assert.equal(inst.exports.magic.value, 7);
 });

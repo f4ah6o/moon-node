@@ -19,9 +19,33 @@ const textDecoder = new TextDecoder();
  * Native `unkernel.wasm` (JSPI) maximizes throughput for real Node.js guests;
  * `wasm2moon` Async Split-ESM JS provides universal fallback (e.g. non-JSPI browsers).
  */
-export function selectKernelEngine(env = globalThis, { preferNativeWasm = true } = {}) {
+export function selectKernelEngine(
+  env = globalThis,
+  { preferNativeWasm = true, preferredEngine = "auto" } = {},
+) {
   const hasWasm = typeof env?.WebAssembly !== "undefined";
   const hasJspi = hasWasm && typeof env.WebAssembly.Suspending === "function";
+  if (preferredEngine === "wasm2moon-split-esm" || preferredEngine === "wasm2moon") {
+    return {
+      engine: "wasm2moon-split-esm",
+      jspi: hasJspi,
+      reason: "Explicitly selected wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm, no JSPI)",
+    };
+  }
+  if (preferredEngine === "unkernel-wasm-jspi" || preferredEngine === "jspi") {
+    if (hasJspi) {
+      return {
+        engine: "unkernel-wasm-jspi",
+        jspi: true,
+        reason: "Explicitly selected native unkernel.wasm (WebAssembly JSPI)",
+      };
+    }
+    return {
+      engine: "wasm2moon-split-esm",
+      jspi: false,
+      reason: "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM Pure JS Linux kernel",
+    };
+  }
   if (preferNativeWasm && hasJspi) {
     return {
       engine: "unkernel-wasm-jspi",
@@ -33,8 +57,8 @@ export function selectKernelEngine(env = globalThis, { preferNativeWasm = true }
     engine: "wasm2moon-split-esm",
     jspi: hasJspi,
     reason: hasJspi
-      ? "Configured to prefer wasm2moon Async Split-ESM JS kernel"
-      : "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM JS kernel",
+      ? "Configured to prefer wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm)"
+      : "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm)",
   };
 }
 
@@ -459,7 +483,7 @@ async function handleHono(req) {
   const code = String(req.code || "");
   if (!code.trim()) throw new Error("Missing Hono app code");
   const sqliteBackend = req.sqliteBackend === "moonbit" ? "moonbit" : "alpine";
-  const hash = crypto.createHash("sha256").update(sqliteBackend + "\\0" + code).digest("hex");
+  const hash = crypto.createHash("sha256").update(sqliteBackend + ":" + code).digest("hex");
   let compiled = false;
 
   if (req.reset || !honoCache.app || honoCache.hash !== hash) {

@@ -1,5 +1,6 @@
 import { createMoonNodeCommands, evalHostJs, selectKernelEngine } from "./src/runtime.mjs";
 import { createNodeSqliteAdapter } from "./src/node-sqlite-adapter.mjs";
+import { installWasm2MoonRuntime, loadWasm2MoonKernel } from "./src/wasm2moon-kernel-host.mjs";
 
 const WASM_SUM_BYTES = [
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -220,6 +221,7 @@ const elStatus = $("status-line");
 const btnRestore = $("btn-restore");
 const btnCold = $("btn-cold");
 const btnHost = $("btn-host");
+const elKernelEngine = $("kernel-engine");
 
 // Tab 1: Hono
 const elHonoEditor = $("hono-editor");
@@ -251,8 +253,21 @@ let vm = null;
 let mode = null; // "vm" | "host"
 let reportMeta = null;
 let moonBitSqliteBridgePromise = null;
+let wasm2moonKernelPromise = null;
 let hostHonoCtorPromise = null;
 let hostHonoCache = { hash: null, app: null };
+
+function getWasm2MoonKernel() {
+  if (!wasm2moonKernelPromise) {
+    wasm2moonKernelPromise = loadWasm2MoonKernel(
+      new URL("./vendor/wasm2moon-kernel/", import.meta.url),
+    ).catch((err) => {
+      wasm2moonKernelPromise = null;
+      throw err;
+    });
+  }
+  return wasm2moonKernelPromise;
+}
 
 function getMoonBitSqliteBridge() {
   if (!moonBitSqliteBridgePromise) {
@@ -574,19 +589,26 @@ async function stopActiveVm() {
 }
 
 async function bootVm({ useSnapshot }) {
-  const engine = selectKernelEngine(globalThis);
-  if (!engine.jspi) {
-    setStatus("WebAssembly JSPI is not available in this browser. Use Host-Only Tier 1/2 or Chrome/Edge.", "err");
-    return;
-  }
+  const preferredEngine = elKernelEngine?.value || "auto";
+  const engine = selectKernelEngine(globalThis, { preferredEngine });
+  const usePureJsKernel = engine.engine === "wasm2moon-split-esm";
 
   setBootButtonsDisabled(true);
   setVmActionButtons(false);
   await stopActiveVm();
 
   try {
-    elState.textContent = "Loading…";
-    const { createKernel, decodeSnapshot, gunzipIfNeeded, openDistroDisk } = await loadUnkernelWeb();
+    elState.textContent = usePureJsKernel ? "Loading Pure JS Linux…" : "Loading…";
+    if (usePureJsKernel) {
+      installWasm2MoonRuntime();
+      setStatus("Loading wasm2moon Pure JS Linux 7.x kernel (Async Split-ESM, 0 Wasm / No JSPI)…");
+    }
+    const [{ createKernel, decodeSnapshot, gunzipIfNeeded, openDistroDisk }, pureJsKernel] = await Promise.all([
+      loadUnkernelWeb(),
+      usePureJsKernel ? getWasm2MoonKernel() : Promise.resolve(null),
+    ]);
+    const kernelOpts = pureJsKernel ? { kernel: pureJsKernel } : {};
+    const engineLabel = usePureJsKernel ? "Pure JS Linux (0 Wasm)" : "unkernel.wasm (JSPI)";
     const commands = createMoonNodeCommands({ sqliteBridge: getMoonBitSqliteBridge });
     const erofsSha256 = reportMeta?.env?.erofsSha256;
 
@@ -604,9 +626,10 @@ async function bootVm({ useSnapshot }) {
       const snapBytes = await gunzipIfNeeded(rawGz);
       const fetchMs = (performance.now() - tFetch0).toFixed(0);
 
-      setStatus(`Restoring Zygote VM snapshot (${(snapBytes.byteLength / 1048576).toFixed(1)} MiB raw)…`);
+      setStatus(`Restoring Zygote VM snapshot on ${engineLabel} (${(snapBytes.byteLength / 1048576).toFixed(1)} MiB raw)…`);
       const tRest0 = performance.now();
       vm = await createKernel({
+        ...kernelOpts,
         distro,
         restore: decodeSnapshot(snapBytes),
         memoryMiB: 1024,
@@ -614,12 +637,12 @@ async function bootVm({ useSnapshot }) {
       });
       const restoreMs = (performance.now() - tRest0).toFixed(1);
       elBoot.textContent = `${restoreMs} ms (dl ${fetchMs} ms)`;
-      elState.textContent = "Zygote Ready";
-      setStatus(`Restored real Alpine Node.js v24 Zygote in ${restoreMs} ms.`, "ok");
+      elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
+      setStatus(`Restored real Alpine Node.js v24 Zygote on ${engineLabel} in ${restoreMs} ms.`, "ok");
     } else {
-      setStatus("Cold-booting Linux 7.x + Alpine Node.js Zygote…");
+      setStatus(`Cold-booting ${engineLabel} + Alpine Node.js Zygote…`);
       const t0 = performance.now();
-      vm = await createKernel({ distro, memoryMiB: 1024, commands });
+      vm = await createKernel({ ...kernelOpts, distro, memoryMiB: 1024, commands });
       const res = await vm.exec(
         "/bin/sh",
         [
@@ -633,8 +656,8 @@ cat /tmp/zygote.log >&2; exit 1`,
       if (res.exitCode !== 0) throw new Error(res.stderr || "Failed to start Zygote daemon");
       const bootMs = (performance.now() - t0).toFixed(1);
       elBoot.textContent = `${bootMs} ms (cold)`;
-      elState.textContent = "Zygote Ready";
-      setStatus(`Cold-booted real Alpine Node.js v24 Zygote in ${bootMs} ms.`, "ok");
+      elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
+      setStatus(`Cold-booted real Alpine Node.js v24 Zygote on ${engineLabel} in ${bootMs} ms.`, "ok");
     }
 
     mode = "vm";
@@ -755,7 +778,9 @@ elEditor.addEventListener("keydown", (e) => {
 
 // Init
 const detected = selectKernelEngine(globalThis);
-elEngine.textContent = detected.jspi ? "JSPI Wasm Ready" : "No JSPI (Host-only)";
-elEngine.className = `badge ${detected.jspi ? "ok" : "warn"}`;
+elEngine.textContent = detected.jspi
+  ? "JSPI Wasm + Pure JS Kernel Ready"
+  : "Pure JS Kernel Ready (0 Wasm / No JSPI)";
+elEngine.className = "badge ok";
 registerCoiServiceWorker();
 loadReportMeta();
