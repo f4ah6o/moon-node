@@ -15,13 +15,14 @@ const MAX_WASM_CACHE_ENTRIES = 32;
 const textDecoder = new TextDecoder();
 
 /**
- * Selects the optimal kernel execution engine for the current host environment.
- * Native `unkernel.wasm` (JSPI) maximizes throughput for real Node.js guests;
- * `wasm2moon` Async Split-ESM JS provides universal fallback (e.g. non-JSPI browsers).
+ * Selects the kernel execution engine for the current host environment.
+ * Defaults to 0-Wasm `wasm2moon` Async Split-ESM Pure JS Linux 7.x (no Wasm, no JSPI);
+ * native `unkernel.wasm` (JSPI) remains selectable via `preferNativeWasm: true`
+ * or `preferredEngine: "unkernel-wasm-jspi"`.
  */
 export function selectKernelEngine(
   env = globalThis,
-  { preferNativeWasm = true, preferredEngine = "auto" } = {},
+  { preferNativeWasm = false, preferredEngine = "auto" } = {},
 ) {
   const hasWasm = typeof env?.WebAssembly !== "undefined";
   const hasJspi = hasWasm && typeof env.WebAssembly.Suspending === "function";
