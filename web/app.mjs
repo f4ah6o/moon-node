@@ -601,6 +601,27 @@ function setBootButtonsDisabled(disabled) {
   btnHost.disabled = disabled;
 }
 
+function isMobileDevice() {
+  const nav = globalThis.navigator;
+  if (!nav) return false;
+  return (
+    (typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(pointer: coarse)").matches) ||
+    /Android|iPhone|iPad|iPod|Mobi/i.test(nav.userAgent ?? "")
+  );
+}
+
+function getColdBootMemoryOptions() {
+  if (isMobileDevice()) {
+    return { memoryMiB: 256, memoryFallbackMiB: [192, 128] };
+  }
+  return { memoryMiB: 512, memoryFallbackMiB: [384, 256, 192, 128] };
+}
+
+function isOutOfMemoryError(err) {
+  const text = `${err?.name ?? ""} ${err?.message ?? String(err ?? "")}`;
+  return /out of memory|memory allocation|cannot allocate|MemoryAllocationError/i.test(text);
+}
+
 async function stopActiveVm() {
   if (vm) {
     try {
@@ -643,36 +664,15 @@ async function bootVm({ useSnapshot }) {
       ...(erofsSha256 ? { sha256: erofsSha256 } : {}),
     });
 
-    if (useSnapshot) {
-      setStatus("Downloading & decompressing node-zygote.snap.gz…");
-      const tFetch0 = performance.now();
-      const resp = await fetch("./assets/node-zygote.snap.gz");
-      if (!resp.ok) throw new Error(`Failed to fetch snapshot: HTTP ${resp.status}`);
-      const rawGz = new Uint8Array(await resp.arrayBuffer());
-      const snapBytes = await gunzipIfNeeded(rawGz);
-      const fetchMs = (performance.now() - tFetch0).toFixed(0);
-
-      setStatus(`Restoring Zygote VM snapshot on ${engineLabel} (${(snapBytes.byteLength / 1048576).toFixed(1)} MiB raw)…`);
-      const tRest0 = performance.now();
-      vm = await createKernel({
-        ...kernelOpts,
-        distro,
-        restore: decodeSnapshot(snapBytes),
-        memoryMiB: 1024,
-        commands,
-      });
-      const restoreMs = (performance.now() - tRest0).toFixed(1);
-      elBoot.textContent = `${restoreMs} ms (dl ${fetchMs} ms)`;
-      elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
-      setStatus(`Restored real Alpine Node.js v24 Zygote on ${engineLabel} in ${restoreMs} ms.`, "ok");
-    } else {
+    const coldBootZygote = async (reasonPrefix = "") => {
+      const memOpts = getColdBootMemoryOptions();
       setStatus(
         usePureJsKernel
-          ? `Cold-booting ${engineLabel} (JIT off) — V8 cold startup is slow; Instant Boot (Zygote Snapshot) is recommended…`
-          : `Cold-booting ${engineLabel} + Alpine Node.js Zygote…`,
+          ? `${reasonPrefix}Cold-booting ${engineLabel} (${memOpts.memoryMiB} MiB, JIT off) — V8 cold startup is slow; Instant Boot (Zygote Snapshot) is recommended…`
+          : `${reasonPrefix}Cold-booting ${engineLabel} + Alpine Node.js Zygote (${memOpts.memoryMiB} MiB)…`,
       );
       const t0 = performance.now();
-      vm = await createKernel({ ...kernelOpts, distro, memoryMiB: 1024, commands });
+      vm = await createKernel({ ...kernelOpts, distro, ...memOpts, commands });
       const res = await vm.exec(
         "/bin/sh",
         [
@@ -687,7 +687,55 @@ cat /tmp/zygote.log >&2; exit 1`,
       const bootMs = (performance.now() - t0).toFixed(1);
       elBoot.textContent = `${bootMs} ms (cold)`;
       elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
-      setStatus(`Cold-booted real Alpine Node.js v24 Zygote on ${engineLabel} in ${bootMs} ms.`, "ok");
+      setStatus(
+        `${reasonPrefix}Cold-booted real Alpine Node.js v24 Zygote on ${engineLabel} (${vm.memoryMiB || memOpts.memoryMiB} MiB) in ${bootMs} ms.`,
+        "ok",
+      );
+    };
+
+    if (useSnapshot) {
+      let restored = false;
+      try {
+        setStatus("Downloading & decompressing node-zygote.snap.gz…");
+        const tFetch0 = performance.now();
+        const resp = await fetch("./assets/node-zygote.snap.gz");
+        if (!resp.ok) throw new Error(`Failed to fetch snapshot: HTTP ${resp.status}`);
+        let rawGz = new Uint8Array(await resp.arrayBuffer());
+        let snapBytes = await gunzipIfNeeded(rawGz);
+        rawGz = null;
+        const rawMiB = (snapBytes.byteLength / 1048576).toFixed(1);
+        const fetchMs = (performance.now() - tFetch0).toFixed(0);
+
+        setStatus(`Restoring Zygote VM snapshot on ${engineLabel} (${rawMiB} MiB raw)…`);
+        const tRest0 = performance.now();
+        let snapshot = decodeSnapshot(snapBytes);
+        snapBytes = null;
+        const snapMemMiB = Math.round(snapshot.memory.byteLength / 1048576);
+        vm = await createKernel({
+          ...kernelOpts,
+          distro,
+          restore: snapshot,
+          commands,
+        });
+        snapshot = null;
+        const restoreMs = (performance.now() - tRest0).toFixed(1);
+        elBoot.textContent = `${restoreMs} ms (dl ${fetchMs} ms)`;
+        elState.textContent = usePureJsKernel ? "Zygote (Pure JS)" : "Zygote Ready";
+        setStatus(
+          `Restored real Alpine Node.js v24 Zygote on ${engineLabel} (${snapMemMiB} MiB) in ${restoreMs} ms.`,
+          "ok",
+        );
+        restored = true;
+      } catch (snapErr) {
+        if (!isOutOfMemoryError(snapErr)) throw snapErr;
+        logLine(`[memory] Snapshot restore hit Out of memory (${snapErr.message}); falling back to low-memory Cold Boot.`);
+        await stopActiveVm();
+        await coldBootZygote("Snapshot OOM fallback — ");
+        restored = true;
+      }
+      if (!restored) throw new Error("Snapshot restore did not complete.");
+    } else {
+      await coldBootZygote();
     }
 
     mode = "vm";

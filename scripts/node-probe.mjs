@@ -2,7 +2,7 @@
 // Real Alpine aarch64 Node.js hybrid probe & Zygote VM snapshot builder.
 //
 // Usage:
-//   node scripts/node-probe.mjs [--source alpine-apk|unofficial] [--no-strip] [--erofs PATH] [--json FILE] [--snapshot FILE]
+//   node scripts/node-probe.mjs [--source alpine-apk|unofficial] [--no-strip] [--erofs PATH] [--memory-mib N] [--json FILE] [--snapshot FILE]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -154,15 +154,20 @@ async function main() {
   let source = "alpine-apk";
   let strip = true;
   let customErofs = null;
+  let memoryMiB = 256;
   let snapshotOut = null;
   let jsonOut = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--source" && args[i + 1]) source = args[++i];
     else if (args[i] === "--no-strip") strip = false;
     else if (args[i] === "--erofs" && args[i + 1]) customErofs = resolve(args[++i]);
+    else if (args[i] === "--memory-mib" && args[i + 1]) memoryMiB = Number(args[++i]);
     else if (args[i] === "--snapshot" && args[i + 1]) snapshotOut = resolve(args[++i]);
     else if (args[i] === "--json" && args[i + 1]) jsonOut = resolve(args[++i]);
-    else throw new Error("Usage: node scripts/node-probe.mjs [--source alpine-apk|unofficial] [--no-strip] [--erofs PATH] [--json FILE] [--snapshot FILE]");
+    else throw new Error("Usage: node scripts/node-probe.mjs [--source alpine-apk|unofficial] [--no-strip] [--erofs PATH] [--memory-mib N] [--json FILE] [--snapshot FILE]");
+  }
+  if (!Number.isFinite(memoryMiB) || memoryMiB < 128) {
+    throw new Error(`Invalid --memory-mib '${memoryMiB}'. Expected a number >= 128.`);
   }
   if (!["alpine-apk", "unofficial"].includes(source)) {
     throw new Error(`Unknown --source '${source}'. Expected alpine-apk or unofficial.`);
@@ -189,7 +194,7 @@ async function main() {
     let expectedVersion = NODE_VERSION;
 
     const tBoot0 = performance.now();
-    vm = await createKernel({ distro: await openDistro(), memoryMiB: 1024, commands });
+    vm = await createKernel({ distro: await openDistro(), memoryMiB, commands });
     const vmBootMs = Number((performance.now() - tBoot0).toFixed(1));
 
     const exec = (cmd, argv = []) => vm.exec(cmd, argv, { user: "root" });
@@ -377,6 +382,7 @@ return app;
       env: {
         hostNode: process.version,
         guestNode: `${expectedVersion} (source=${source}, stripped=${strip}, customErofs=${Boolean(customErofs)})`,
+        memoryMiB,
         ...(erofsSha256 ? { erofsSha256, erofsMiB } : {}),
       },
       vmBootMs,
