@@ -671,7 +671,7 @@ export async function buildMoonBitSqlite({
   const workDir = await mkdtemp(join(tmpdir(), "moon-node-sqlite-"));
   try {
     console.log(`Transpiling sqlite3.wasm -> Pure MoonBit (${workDir})…`);
-    execFileSync(cliBin, [wasmPath, workDir, "--inline-data", "--mod-name", "sqlite_pure"], {
+    execFileSync(cliBin, [wasmPath, workDir, "--inline-data", "--fast-memory", "--mod-name", "sqlite_pure"], {
       stdio: "inherit",
       env,
     });
