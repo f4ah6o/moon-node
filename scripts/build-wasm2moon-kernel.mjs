@@ -89,6 +89,16 @@ export async function buildWasm2MoonKernel({
     });
   }
 
+  const minifyBin = join(wasm2moonDir, "_build/native/release/build/tools/minify_js/minify_js.exe");
+  if (w2mUpdated || !(await fileExists(minifyBin))) {
+    console.log("[wasm2moon-kernel] Building wasm2moon Pure MoonBit JS minifier (--release)…");
+    execFileSync(moonBin, ["build", "--target", "native", "--release", "tools/minify_js"], {
+      cwd: wasm2moonDir,
+      stdio: "inherit",
+      env,
+    });
+  }
+
   const regMbt = join(aotDir, "boot/register.mbt");
   const stampFile = join(aotDir, ".w2m-commit");
   let existingStamp = "";
@@ -137,6 +147,9 @@ export async function buildWasm2MoonKernel({
     ],
     { stdio: "inherit", env },
   );
+
+  console.log(`[wasm2moon-kernel] Minifying Split-ESM chunks via Pure MoonBit tools/minify_js -> ${outDir}…`);
+  execFileSync(minifyBin, [outDir], { stdio: "inherit", env });
 
   const idxStat = await stat(join(outDir, "index.mjs"));
   const manifestStat = await stat(join(outDir, "manifest.json"));
