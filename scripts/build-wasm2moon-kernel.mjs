@@ -104,7 +104,18 @@ export async function buildWasm2MoonKernel({
     );
     execFileSync(
       cliBin,
-      [wasmPath, aotDir, "--mod-name", "f4ah6o/moon-node-kernel", "--chunk-size", "250"],
+      [
+        wasmPath,
+        aotDir,
+        "--mod-name",
+        "f4ah6o/moon-node-kernel",
+        "--chunk-size",
+        "250",
+        "--fast-memory",
+        "--override",
+        ".La64.jit.*,.Lemu.jitcore.*",
+        "--drop-overridden",
+      ],
       { stdio: "inherit", env },
     );
     await writeFile(stampFile, `${w2mCommit}\n`, "utf8");
