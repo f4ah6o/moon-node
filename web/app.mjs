@@ -478,6 +478,12 @@ async function renderHonoRoute({ reset = false } = {}) {
   const reqPath = elHonoPath.value.trim() || "/";
   btnHonoRun.disabled = true;
   btnHonoGo.disabled = true;
+  const isPureJsVm = mode === "vm" && activeKernelEngine === "wasm2moon-split-esm";
+  elHonoTiming.textContent = isPureJsVm
+    ? `GET ${reqPath} — running in Pure JS Linux (JIT off)…`
+    : `GET ${reqPath} — running…`;
+  logHono(`GET ${reqPath} → running${isPureJsVm ? " (Pure JS Linux, JIT off — first request may take ~15-30s)" : ""}…`);
+  elHonoPreview.srcdoc = `<!doctype html><html><body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f6f8fa;color:#1f2328;"><div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #d0d7de;border-radius:12px;padding:16px;"><div style="font-weight:600;margin-bottom:6px;">Running Hono + node:sqlite (GET ${reqPath.replace(/</g, "&lt;")})…</div><div style="font-size:0.84rem;color:#57606a;">${isPureJsVm ? "Executing real Alpine aarch64 Node.js v24 inside 0-Wasm Pure JS Linux (JIT off). First request typically takes ~15–30s; switch to unkernel.wasm (JSPI) or Instant Host Mode for instant responses." : "Dispatching request to Hono + SQLite…"}</div></div></body></html>`;
   try {
     const { wallMs, parsed } = await dispatchHonoRequest({
       code: elHonoEditor.value,
@@ -513,6 +519,8 @@ async function renderHonoRoute({ reset = false } = {}) {
 window.addEventListener("message", async (ev) => {
   if (ev.source !== elHonoPreview.contentWindow || !ev.data?.__moonReq) return;
   const { id, path, method, headers, body } = ev.data;
+  elHonoTiming.textContent = `${method} ${path} — running…`;
+  logHono(`${method} ${path} → running…`);
   try {
     const { wallMs, parsed } = await dispatchHonoRequest({
       code: elHonoEditor.value,
@@ -739,6 +747,7 @@ cat /tmp/zygote.log >&2; exit 1`,
     }
 
     mode = "vm";
+    setBootButtonsDisabled(false);
     setVmActionButtons(true);
     elRunHint.textContent = "Connected to guest Zygote (127.0.0.1:18080). Ctrl/Cmd + Enter to run.";
     elHonoLog.textContent = "";
