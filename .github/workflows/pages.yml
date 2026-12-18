@@ -36,23 +36,23 @@ jobs:
         run: npm install
       - name: Run unit tests
         run: npm test
-      - name: Build Pure JS Linux Kernel (wasm2moon Async Split-ESM, 0 Wasm / No JSPI)
-        run: node scripts/build-wasm2moon-kernel.mjs dist/wasm2moon-kernel
-      - name: Smoke-test Pure JS Linux Kernel boot (wasm2moon Async Split-ESM)
+      - name: Build Pure JS Linux Kernel (unwasm Async Split-ESM, 0 Wasm / No JSPI)
+        run: node scripts/build-unwasm-kernel.mjs dist/unwasm-kernel
+      - name: Smoke-test Pure JS Linux Kernel boot (unwasm Async Split-ESM)
         run: |
           node --input-type=module -e '
           import assert from "node:assert/strict";
-          import { installWasm2MoonRuntime, loadWasm2MoonKernel } from "./src/wasm2moon-kernel-host.mjs";
-          installWasm2MoonRuntime();
-          const kernel = await loadWasm2MoonKernel(new URL("./dist/wasm2moon-kernel/", import.meta.url));
+          import { installUnwasmRuntime, loadUnwasmKernel } from "./src/unwasm-kernel-host.mjs";
+          installUnwasmRuntime();
+          const kernel = await loadUnwasmKernel(new URL("./dist/unwasm-kernel/", import.meta.url));
           const sdk = await import("unkernel/node");
           const vm = await sdk.createKernel({ kernel, memoryMiB: 128, shm: true });
-          const res = await vm.exec("/bin/sh", ["-c", "echo wasm2moon-ok"]);
+          const res = await vm.exec("/bin/sh", ["-c", "echo unwasm-ok"]);
           assert.equal(res.exitCode, 0, res.stderr);
-          assert.equal(res.stdout.trim(), "wasm2moon-ok");
+          assert.equal(res.stdout.trim(), "unwasm-ok");
           await vm.stop();
           '
-      - name: Build Pure MoonBit SQLite (wasm2moon -> JS, 0 Wasm)
+      - name: Build Pure MoonBit SQLite (unwasm -> JS, 0 Wasm)
         run: node scripts/build-moonbit-sqlite.mjs dist/moonbit-sqlite.mjs
       - name: Build slim Alpine moon-node.erofs
         run: node scripts/build-erofs-image.mjs dist/moon-node.erofs
@@ -66,7 +66,7 @@ jobs:
             echo "## moon-node GitHub Pages Bundle"
             echo '```'
             ls -lh dist/site/assets/
-            du -sh dist/site/vendor/wasm2moon-kernel/
+            du -sh dist/site/vendor/unwasm-kernel/
             echo '```'
             echo '```json'
             cat dist/report.json

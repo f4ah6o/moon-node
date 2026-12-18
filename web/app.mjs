@@ -1,6 +1,6 @@
 import { createMoonNodeCommands, evalHostJs, selectKernelEngine } from "./src/runtime.mjs";
 import { createNodeSqliteAdapter } from "./src/node-sqlite-adapter.mjs";
-import { installWasm2MoonRuntime, loadWasm2MoonKernel } from "./src/wasm2moon-kernel-host.mjs";
+import { installUnwasmRuntime, loadUnwasmKernel } from "./src/unwasm-kernel-host.mjs";
 
 const WASM_SUM_BYTES = [
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -20,7 +20,7 @@ const WASM_SUM_BYTES = [
   0x0b,
 ];
 
-const DEFAULT_HONO_CODE = `// Real Hono 5 + node:sqlite (Alpine C or wasm2moon 0-Wasm Pure MoonBit SQLite)
+const DEFAULT_HONO_CODE = `// Real Hono 5 + node:sqlite (Alpine C or unwasm 0-Wasm Pure MoonBit SQLite)
 // Runs on JSPI Wasm, 0-Wasm Pure JS Linux 7.x, or 0-Wasm Instant Host Mode
 const os = require("node:os");
 const app = new Hono();
@@ -254,10 +254,10 @@ const btnClear = $("btn-clear");
 
 let vm = null;
 let mode = null; // "vm" | "host"
-let activeKernelEngine = null; // "wasm2moon-split-esm" | "unkernel-wasm-jspi" | "host"
+let activeKernelEngine = null; // "unwasm-split-esm" | "unkernel-wasm-jspi" | "host"
 let reportMeta = null;
 let moonBitSqliteBridgePromise = null;
-let wasm2moonKernelPromise = null;
+let unwasmKernelPromise = null;
 let hostHonoCtorPromise = null;
 let hostHonoCache = { hash: null, app: null };
 
@@ -266,11 +266,11 @@ function updateArchitectureDisplay(engineKind) {
   if (engineKind === "host") {
     elKernelMetric.textContent = "Host JS (0 Wasm)";
     elArchLine.innerHTML =
-      "Active Stack: Browser JS Engine → <strong>Hono 5 + wasm2moon Pure MoonBit SQLite (0 Wasm / 0 C FFI)</strong>";
+      "Active Stack: Browser JS Engine → <strong>Hono 5 + unwasm Pure MoonBit SQLite (0 Wasm / 0 C FFI)</strong>";
     btnCold.title = "";
     return;
   }
-  const isPureJs = engineKind === "wasm2moon-split-esm";
+  const isPureJs = engineKind === "unwasm-split-esm";
   elKernelMetric.textContent = isPureJs ? "Pure JS (0 Wasm)" : "unkernel.wasm (JSPI)";
   elArchLine.innerHTML = isPureJs
     ? "Stack: Browser JS → <strong>MoonBit Pure JS Linux 7.x (0 Wasm / No JSPI)</strong> → Alpine 3.24 (Zygote) → Real Node.js v24 + 0-Wasm MoonBit SQLite"
@@ -280,16 +280,16 @@ function updateArchitectureDisplay(engineKind) {
     : "";
 }
 
-function getWasm2MoonKernel() {
-  if (!wasm2moonKernelPromise) {
-    wasm2moonKernelPromise = loadWasm2MoonKernel(
-      new URL("./vendor/wasm2moon-kernel/", import.meta.url),
+function getUnwasmKernel() {
+  if (!unwasmKernelPromise) {
+    unwasmKernelPromise = loadUnwasmKernel(
+      new URL("./vendor/unwasm-kernel/", import.meta.url),
     ).catch((err) => {
-      wasm2moonKernelPromise = null;
+      unwasmKernelPromise = null;
       throw err;
     });
   }
-  return wasm2moonKernelPromise;
+  return unwasmKernelPromise;
 }
 
 function getMoonBitSqliteBridge() {
@@ -311,7 +311,7 @@ function resolveSqliteBackend() {
   if (mode === "host") return "moonbit";
   if (chosen === "moonbit") return "moonbit";
   if (chosen === "alpine") return "alpine";
-  return activeKernelEngine === "wasm2moon-split-esm" ? "moonbit" : "alpine";
+  return activeKernelEngine === "unwasm-split-esm" ? "moonbit" : "alpine";
 }
 
 async function runHostHono({ code, reset = false, req = {} }) {
@@ -325,7 +325,7 @@ async function runHostHono({ code, reset = false, req = {} }) {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const normalized = String(code || "").replace(/\bexport\s+default\s+/, "return ");
     const hostProcess = {
-      version: "v24 (Host JS + wasm2moon Pure MoonBit SQLite " + DatabaseSync.sqliteVersion + ")",
+      version: "v24 (Host JS + unwasm Pure MoonBit SQLite " + DatabaseSync.sqliteVersion + ")",
       platform: "browser-host",
       arch: "js",
     };
@@ -371,7 +371,7 @@ async function runHostHono({ code, reset = false, req = {} }) {
       headers,
       body,
       compiled,
-      sqliteEngine: "wasm2moon-pure-moonbit-js",
+      sqliteEngine: "unwasm-pure-moonbit-js",
       innerMs,
     },
   };
@@ -478,7 +478,7 @@ async function renderHonoRoute({ reset = false } = {}) {
   const reqPath = elHonoPath.value.trim() || "/";
   btnHonoRun.disabled = true;
   btnHonoGo.disabled = true;
-  const isPureJsVm = mode === "vm" && activeKernelEngine === "wasm2moon-split-esm";
+  const isPureJsVm = mode === "vm" && activeKernelEngine === "unwasm-split-esm";
   elHonoTiming.textContent = isPureJsVm
     ? `GET ${reqPath} — running in Pure JS Linux (JIT off)…`
     : `GET ${reqPath} — running…`;
@@ -496,7 +496,7 @@ async function renderHonoRoute({ reset = false } = {}) {
       elHonoPreview.srcdoc = `<pre style="padding:14px;color:#cf222e;font-family:monospace;white-space:pre-wrap;">${parsed.error.replace(/</g, "&lt;")}</pre>`;
       return;
     }
-    const engLabel = parsed.sqliteEngine === "wasm2moon-pure-moonbit-js" ? "MoonBit SQLite" : "Alpine C SQLite";
+    const engLabel = parsed.sqliteEngine === "unwasm-pure-moonbit-js" ? "MoonBit SQLite" : "Alpine C SQLite";
     elHonoTiming.textContent = `HTTP ${parsed.status} • ${engLabel} • ${parsed.innerMs} ms (wall ${wallMs} ms)`;
     logHono(`GET ${reqPath} → ${parsed.status} [${engLabel}] (${parsed.innerMs} ms / wall ${wallMs} ms${parsed.compiled ? ", compiled" : ""})`);
     const ct = String(parsed.headers?.["content-type"] || "");
@@ -531,7 +531,7 @@ window.addEventListener("message", async (ev) => {
       ev.source.postMessage({ __moonRes: true, id, status: 500, headers: {}, body: JSON.stringify({ error: parsed.error }) }, "*");
       return;
     }
-    const engLabel = parsed.sqliteEngine === "wasm2moon-pure-moonbit-js" ? "MoonBit SQLite" : "Alpine C SQLite";
+    const engLabel = parsed.sqliteEngine === "unwasm-pure-moonbit-js" ? "MoonBit SQLite" : "Alpine C SQLite";
     elHonoTiming.textContent = `${method} ${path} → ${parsed.status} • ${engLabel} • ${parsed.innerMs} ms`;
     logHono(`${method} ${path} → ${parsed.status} [${engLabel}] (${parsed.innerMs} ms / wall ${wallMs} ms)`);
     ev.source.postMessage(
@@ -642,9 +642,9 @@ async function stopActiveVm() {
 }
 
 async function bootVm({ useSnapshot }) {
-  const preferredEngine = elKernelEngine?.value || "wasm2moon-split-esm";
+  const preferredEngine = elKernelEngine?.value || "unwasm-split-esm";
   const engine = selectKernelEngine(globalThis, { preferredEngine });
-  const usePureJsKernel = engine.engine === "wasm2moon-split-esm";
+  const usePureJsKernel = engine.engine === "unwasm-split-esm";
   activeKernelEngine = engine.engine;
   updateArchitectureDisplay(engine.engine);
 
@@ -655,12 +655,12 @@ async function bootVm({ useSnapshot }) {
   try {
     elState.textContent = usePureJsKernel ? "Loading Pure JS Linux…" : "Loading…";
     if (usePureJsKernel) {
-      installWasm2MoonRuntime();
-      setStatus("Loading wasm2moon Pure JS Linux 7.x kernel (Async Split-ESM, 0 Wasm / No JSPI)…");
+      installUnwasmRuntime();
+      setStatus("Loading unwasm Pure JS Linux 7.x kernel (Async Split-ESM, 0 Wasm / No JSPI)…");
     }
     const [{ createKernel, decodeSnapshot, gunzipIfNeeded, openDistroDisk }, pureJsKernel] = await Promise.all([
       loadUnkernelWeb(),
-      usePureJsKernel ? getWasm2MoonKernel() : Promise.resolve(null),
+      usePureJsKernel ? getUnwasmKernel() : Promise.resolve(null),
     ]);
     const kernelOpts = pureJsKernel ? { kernel: pureJsKernel } : {};
     const engineLabel = usePureJsKernel ? "Pure JS Linux (0 Wasm)" : "unkernel.wasm (JSPI)";
@@ -773,7 +773,7 @@ async function bootHostOnly() {
   btnHonoReset.disabled = false;
   btnHonoGo.disabled = false;
   btnRun.disabled = false;
-  setStatus("Instant Host Mode ready: Hono + wasm2moon Pure MoonBit SQLite (0 Wasm) & REPL active.", "ok");
+  setStatus("Instant Host Mode ready: Hono + unwasm Pure MoonBit SQLite (0 Wasm) & REPL active.", "ok");
   elRunHint.textContent = "Host-only mode (no Linux guest). Ctrl/Cmd + Enter to run.";
   elHonoLog.textContent = "";
   await renderHonoRoute({ reset: true });
@@ -834,7 +834,7 @@ btnHost.addEventListener("click", () => bootHostOnly());
 elKernelEngine?.addEventListener("change", () => {
   const resolved = selectKernelEngine(globalThis, { preferredEngine: elKernelEngine.value });
   updateArchitectureDisplay(resolved.engine);
-  if (resolved.engine === "wasm2moon-split-esm") {
+  if (resolved.engine === "unwasm-split-esm") {
     setStatus("Pure JS Linux (0 Wasm / No JSPI, JIT off): click Instant Boot (Zygote Snapshot) to skip V8 cold startup.");
   } else {
     setStatus("unkernel.wasm (JSPI + AArch64 JIT): click Instant Boot or Cold Boot to start Alpine Node.js v24.");
@@ -876,15 +876,15 @@ elEditor.addEventListener("keydown", (e) => {
 
 // Init
 const detected = selectKernelEngine(globalThis, {
-  preferredEngine: elKernelEngine?.value || "wasm2moon-split-esm",
+  preferredEngine: elKernelEngine?.value || "unwasm-split-esm",
 });
 elEngine.textContent = detected.jspi
   ? "0-Wasm Pure JS Default (JSPI Optional)"
   : "0-Wasm Pure JS Ready (No JSPI)";
 elEngine.className = "badge ok";
 updateArchitectureDisplay(detected.engine);
-if (detected.engine === "wasm2moon-split-esm") {
-  setStatus("Default: 0-Wasm Pure JS Linux (wasm2moon, no JSPI). Click Instant Boot (Zygote Snapshot) to start Node.js v24.");
+if (detected.engine === "unwasm-split-esm") {
+  setStatus("Default: 0-Wasm Pure JS Linux (unwasm, no JSPI). Click Instant Boot (Zygote Snapshot) to start Node.js v24.");
 }
 registerCoiServiceWorker();
 loadReportMeta();

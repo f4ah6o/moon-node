@@ -14,7 +14,7 @@ import { parseApkIndex, resolveClosure } from "../scripts/fetch-alpine-node.mjs"
 import { DEMO_PACKAGES } from "../scripts/fetch-demo-packages.mjs";
 import { stripElf64Le } from "../scripts/strip-elf.mjs";
 import { createNodeSqliteAdapter, dispatchMoonBitSqliteRpc } from "../src/node-sqlite-adapter.mjs";
-import { createWasm2MoonModule, installWasm2MoonRuntime } from "../src/wasm2moon-kernel-host.mjs";
+import { createUnwasmModule, installUnwasmRuntime } from "../src/unwasm-kernel-host.mjs";
 
 function streamOf(bytes) {
   const buf = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
@@ -34,10 +34,10 @@ const WASM_ADD_BYTES = new Uint8Array([
   0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
 ]);
 
-test("selectKernelEngine defaults to 0-Wasm wasm2moon and allows opting into native JSPI wasm", () => {
+test("selectKernelEngine defaults to 0-Wasm unwasm and allows opting into native JSPI wasm", () => {
   const withJspi = { WebAssembly: { Suspending: function () {} } };
-  assert.equal(selectKernelEngine(withJspi).engine, "wasm2moon-split-esm");
-  assert.equal(selectKernelEngine({ WebAssembly: {} }).engine, "wasm2moon-split-esm");
+  assert.equal(selectKernelEngine(withJspi).engine, "unwasm-split-esm");
+  assert.equal(selectKernelEngine({ WebAssembly: {} }).engine, "unwasm-split-esm");
   assert.equal(selectKernelEngine(withJspi, { preferNativeWasm: true }).engine, "unkernel-wasm-jspi");
 });
 
@@ -224,7 +224,7 @@ function createMockMoonBitBridge() {
 test("createNodeSqliteAdapter exposes node:sqlite DatabaseSync/StatementSync + snapshot/serialize", () => {
   const bridge = createMockMoonBitBridge();
   const { DatabaseSync, engine, sqliteVersion } = createNodeSqliteAdapter(bridge);
-  assert.equal(engine, "wasm2moon-pure-moonbit-js");
+  assert.equal(engine, "unwasm-pure-moonbit-js");
   assert.equal(sqliteVersion, "3.55.0-mock");
 
   const db = new DatabaseSync(":memory:");
@@ -274,8 +274,8 @@ test("selectKernelEngine honors explicit preferredEngine overrides", () => {
   const noJspi = { WebAssembly: {} };
 
   assert.equal(
-    selectKernelEngine(withJspi, { preferredEngine: "wasm2moon-split-esm" }).engine,
-    "wasm2moon-split-esm",
+    selectKernelEngine(withJspi, { preferredEngine: "unwasm-split-esm" }).engine,
+    "unwasm-split-esm",
   );
   assert.equal(
     selectKernelEngine(withJspi, { preferredEngine: "unkernel-wasm-jspi" }).engine,
@@ -283,12 +283,12 @@ test("selectKernelEngine honors explicit preferredEngine overrides", () => {
   );
   assert.equal(
     selectKernelEngine(noJspi, { preferredEngine: "unkernel-wasm-jspi" }).engine,
-    "wasm2moon-split-esm",
+    "unwasm-split-esm",
   );
 });
 
-test("wasm2moon-kernel-host wraps Split-ESM module and instantiates without executing Wasm", async () => {
-  installWasm2MoonRuntime();
+test("unwasm-kernel-host wraps Split-ESM module and instantiates without executing Wasm", async () => {
+  installUnwasmRuntime();
   const splitIndex = {
     ASYNC_MODE: true,
     IMPORTS: [["env", "add_one", "env_add_one"]],
@@ -304,7 +304,7 @@ test("wasm2moon-kernel-host wraps Split-ESM module and instantiates without exec
     },
   };
   const custom = new TextEncoder().encode("console=ttyS0");
-  const mod = createWasm2MoonModule({
+  const mod = createUnwasmModule({
     splitIndex,
     customSections: { "unkernel.cmdline": custom },
   });
@@ -373,9 +373,9 @@ test("createNodeSqliteAdapter prepares once and reuses stmt_run_json/stmt_query_
   db.close();
 });
 
-test("wasm2moon-kernel-host ASYNC_EXPORTS keeps sync exports synchronous and promising-compatible", async () => {
-  installWasm2MoonRuntime();
-  const mod = createWasm2MoonModule({
+test("unwasm-kernel-host ASYNC_EXPORTS keeps sync exports synchronous and promising-compatible", async () => {
+  installUnwasmRuntime();
+  const mod = createUnwasmModule({
     splitIndex: {
       ASYNC_MODE: true,
       ASYNC_EXPORTS: ["async_entry"],

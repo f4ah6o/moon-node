@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Stages the static GitHub Pages bundle into `dist/site/`:
 //   dist/site/index.html, app.mjs, coi-serviceworker.js
-//   dist/site/src/{runtime.mjs,node-sqlite-adapter.mjs,wasm2moon-kernel-host.mjs}
+//   dist/site/src/{runtime.mjs,node-sqlite-adapter.mjs,unwasm-kernel-host.mjs}
 //   dist/site/vendor/unkernel/{dist,LICENSE,LICENSE-MIT,THIRD-PARTY.md}
-//   dist/site/vendor/wasm2moon-kernel/{index.mjs,chunk_*.mjs,data.bin,custom/,manifest.json}
+//   dist/site/vendor/unwasm-kernel/{index.mjs,chunk_*.mjs,data.bin,custom/,manifest.json}
 //   dist/site/assets/{moon-node.erofs,node-zygote.snap.gz,report.json,moonbit-sqlite.mjs,hono/}
 import { access, cp, mkdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -29,19 +29,19 @@ await mkdir(join(siteDir, "vendor/unkernel"), { recursive: true });
 await cp(resolve("web"), siteDir, { recursive: true });
 await cp(resolve("src/runtime.mjs"), join(siteDir, "src/runtime.mjs"));
 await cp(resolve("src/node-sqlite-adapter.mjs"), join(siteDir, "src/node-sqlite-adapter.mjs"));
-await cp(resolve("src/wasm2moon-kernel-host.mjs"), join(siteDir, "src/wasm2moon-kernel-host.mjs"));
+await cp(resolve("src/unwasm-kernel-host.mjs"), join(siteDir, "src/unwasm-kernel-host.mjs"));
 
 for (const entry of ["dist", "LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) {
   await cp(join(unkernelDir, entry), join(siteDir, "vendor/unkernel", entry), { recursive: true });
 }
 
-// Stage optional wasm2moon Async Split-ESM Pure JS Linux 7.x kernel (0 Wasm, no JSPI required)
-const wasm2moonKernelDir = resolve("dist/wasm2moon-kernel");
-if (await fileExists(join(wasm2moonKernelDir, "index.mjs"))) {
-  await cp(wasm2moonKernelDir, join(siteDir, "vendor/wasm2moon-kernel"), { recursive: true });
-  console.log("Staged vendor/wasm2moon-kernel/ (Async Split-ESM Pure JS Linux 7.x kernel, 0 Wasm / No JSPI)");
+// Stage optional unwasm Async Split-ESM Pure JS Linux 7.x kernel (0 Wasm, no JSPI required)
+const unwasmKernelDir = resolve("dist/unwasm-kernel");
+if (await fileExists(join(unwasmKernelDir, "index.mjs"))) {
+  await cp(unwasmKernelDir, join(siteDir, "vendor/unwasm-kernel"), { recursive: true });
+  console.log("Staged vendor/unwasm-kernel/ (Async Split-ESM Pure JS Linux 7.x kernel, 0 Wasm / No JSPI)");
 } else {
-  console.warn("dist/wasm2moon-kernel/ not found; skipping Pure JS Linux kernel asset");
+  console.warn("dist/unwasm-kernel/ not found; skipping Pure JS Linux kernel asset");
 }
 
 for (const asset of ["moon-node.erofs", "node-zygote.snap.gz", "report.json"]) {
@@ -51,7 +51,7 @@ for (const asset of ["moon-node.erofs", "node-zygote.snap.gz", "report.json"]) {
   console.log(`Staged assets/${asset} (${(st.size / 1048576).toFixed(2)} MiB)`);
 }
 
-// Stage optional wasm2moon Pure MoonBit SQLite JS bundle (0 Wasm)
+// Stage optional unwasm Pure MoonBit SQLite JS bundle (0 Wasm)
 const moonbitSqlite = resolve("dist/moonbit-sqlite.mjs");
 if (await fileExists(moonbitSqlite)) {
   const st = await stat(moonbitSqlite);

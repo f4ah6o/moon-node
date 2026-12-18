@@ -1,5 +1,5 @@
 // `node:sqlite`-compatible `DatabaseSync` & `StatementSync` adapter backed by
-// `f4ah6o/wasm2moon`'s Pure MoonBit SQLite compiled to Pure JS (0 Wasm, 0 C FFI).
+// `f4ah6o/unwasm`'s Pure MoonBit SQLite compiled to Pure JS (0 Wasm, 0 C FFI).
 //
 // Works identically:
 //   - Directly in browsers / Node.js with the `moonbit-sqlite.mjs` ESM bundle
@@ -86,7 +86,7 @@ function rowsToObjects(columns, rows) {
 }
 
 /**
- * Wraps a `wasm2moon` Pure MoonBit SQLite JS bridge (or synchronous RPC bridge)
+ * Wraps an `unwasm` Pure MoonBit SQLite JS bridge (or synchronous RPC bridge)
  * into a `node:sqlite`-compatible API.
  */
 export function createNodeSqliteAdapter(bridge) {
@@ -187,7 +187,7 @@ export function createNodeSqliteAdapter(bridge) {
   }
 
   class DatabaseSync {
-    static engine = "wasm2moon-pure-moonbit-js";
+    static engine = "unwasm-pure-moonbit-js";
     static sqliteVersion = sqliteVersion;
 
     #handle = -1;
@@ -245,7 +245,7 @@ export function createNodeSqliteAdapter(bridge) {
       return base64ToBytes(res.base64);
     }
 
-    /** Capture an instant `wasm2moon` VM-level snapshot of this SQLite instance. */
+    /** Capture an instant `unwasm` VM-level snapshot of this SQLite instance. */
     snapshot() {
       const dbId = this._requireHandle();
       const snapId = bridge.db_snapshot(dbId);
@@ -276,7 +276,7 @@ export function createNodeSqliteAdapter(bridge) {
 export function dispatchMoonBitSqliteRpc(bridge, req) {
   const op = String(req?.op || "");
   if (op === "version") {
-    return { ok: true, version: bridge.sqlite_version(), engine: "wasm2moon-pure-moonbit-js" };
+    return { ok: true, version: bridge.sqlite_version(), engine: "unwasm-pure-moonbit-js" };
   }
   if (op === "open") {
     const dbId = bridge.db_open();
