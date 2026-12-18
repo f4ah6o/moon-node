@@ -7,7 +7,7 @@ import { access, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-const UNWASM_VERSION = process.env.UNWASM_VERSION || "0.1.1";
+const UNWASM_VERSION = process.env.UNWASM_VERSION || "0.1.2";
 const UNWASM_REPO = process.env.UNWASM_REPO || "";
 
 async function fileExists(p) {
