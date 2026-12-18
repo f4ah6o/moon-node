@@ -16,7 +16,7 @@ const textDecoder = new TextDecoder();
 
 /**
  * Selects the kernel execution engine for the current host environment.
- * Defaults to 0-Wasm `wasm2moon` Async Split-ESM Pure JS Linux 7.x (no Wasm, no JSPI);
+ * Defaults to 0-Wasm `unwasm` Async Split-ESM Pure JS Linux 7.x (no Wasm, no JSPI);
  * native `unkernel.wasm` (JSPI) remains selectable via `preferNativeWasm: true`
  * or `preferredEngine: "unkernel-wasm-jspi"`.
  */
@@ -26,11 +26,11 @@ export function selectKernelEngine(
 ) {
   const hasWasm = typeof env?.WebAssembly !== "undefined";
   const hasJspi = hasWasm && typeof env.WebAssembly.Suspending === "function";
-  if (preferredEngine === "wasm2moon-split-esm" || preferredEngine === "wasm2moon") {
+  if (preferredEngine === "unwasm-split-esm" || preferredEngine === "unwasm") {
     return {
-      engine: "wasm2moon-split-esm",
+      engine: "unwasm-split-esm",
       jspi: hasJspi,
-      reason: "Explicitly selected wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm, no JSPI)",
+      reason: "Explicitly selected unwasm Async Split-ESM Pure JS Linux kernel (0 Wasm, no JSPI)",
     };
   }
   if (preferredEngine === "unkernel-wasm-jspi" || preferredEngine === "jspi") {
@@ -42,9 +42,9 @@ export function selectKernelEngine(
       };
     }
     return {
-      engine: "wasm2moon-split-esm",
+      engine: "unwasm-split-esm",
       jspi: false,
-      reason: "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM Pure JS Linux kernel",
+      reason: "WebAssembly JSPI unavailable; falling back to unwasm Async Split-ESM Pure JS Linux kernel",
     };
   }
   if (preferNativeWasm && hasJspi) {
@@ -55,11 +55,11 @@ export function selectKernelEngine(
     };
   }
   return {
-    engine: "wasm2moon-split-esm",
+    engine: "unwasm-split-esm",
     jspi: hasJspi,
     reason: hasJspi
-      ? "Configured to prefer wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm)"
-      : "WebAssembly JSPI unavailable; falling back to wasm2moon Async Split-ESM Pure JS Linux kernel (0 Wasm)",
+      ? "Configured to prefer unwasm Async Split-ESM Pure JS Linux kernel (0 Wasm)"
+      : "WebAssembly JSPI unavailable; falling back to unwasm Async Split-ESM Pure JS Linux kernel (0 Wasm)",
   };
 }
 
@@ -341,7 +341,7 @@ export function createMoonNodeCommands({ onTrace = () => {}, sqliteBridge = null
       onTrace({
         layer: "moonbit",
         title: `Linux PID ${ctx.pid ?? "?"} → moon-node-sqlite (${req.op || "?"})`,
-        detail: `wasm2moon Pure MoonBit JS ${sqlMs.toFixed(2)} ms | total ${totalMs.toFixed(2)} ms`,
+        detail: `unwasm Pure MoonBit JS ${sqlMs.toFixed(2)} ms | total ${totalMs.toFixed(2)} ms`,
       });
       return JSON.stringify(res) + "\n";
     },
@@ -545,7 +545,7 @@ async function handleHono(req) {
     headers,
     body,
     compiled,
-    sqliteEngine: sqliteBackend === "moonbit" ? "wasm2moon-pure-moonbit-js" : "alpine-node-sqlite-c",
+    sqliteEngine: sqliteBackend === "moonbit" ? "unwasm-pure-moonbit-js" : "alpine-node-sqlite-c",
     innerMs,
   };
 }
@@ -851,7 +851,7 @@ globalThis.__moonNode = Object.freeze({
       }
     }
     class DatabaseSync {
-      static engine = "wasm2moon-pure-moonbit-js";
+      static engine = "unwasm-pure-moonbit-js";
       constructor(location = ":memory:", options = {}) {
         if (location instanceof Uint8Array) {
           this._handle = rpc({ op: "openB64", base64: Buffer.from(location).toString("base64"), readOnly: Boolean(options && options.readOnly) }).dbId;

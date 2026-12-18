@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds `dist/moonbit-sqlite.mjs`: a 100% Pure JS (0 Wasm, 0 C FFI) SQLite 3.55.0
-// engine transpiled from `@sqlite.org/sqlite-wasm` via `f4ah6o/wasm2moon` into Pure MoonBit
+// engine transpiled from `@sqlite.org/sqlite-wasm` via `f4ah6o/unwasm` into Pure MoonBit
 // and compiled with `moon build --target js --release`.
 import { execFileSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
@@ -14,7 +14,8 @@ import { gzipSync } from "node:zlib";
 
 const SQLITE_WASM_VERSION = process.env.SQLITE_WASM_VERSION || "3.55.0-build1";
 const SQLITE_WASM_URL = `https://unpkg.com/@sqlite.org/sqlite-wasm@${SQLITE_WASM_VERSION}/dist/sqlite3.wasm`;
-const WASM2MOON_REPO = process.env.WASM2MOON_REPO || "https://github.com/f4ah6o/wasm2moon.git";
+const UNWASM_VERSION = process.env.UNWASM_VERSION || "0.1.1";
+const UNWASM_REPO = process.env.UNWASM_REPO || "";
 
 const JS_BRIDGE_PKG = `import {
   "sqlite_pure/sqlite",
@@ -595,10 +596,84 @@ async function fileExists(p) {
 }
 
 function resolveMoonBin() {
-  const envPath = process.env.MOON_BIN;
-  if (envPath) return envPath;
-  const homeMoon = join(homedir(), ".moon", "bin", "moon");
-  return homeMoon;
+  if (process.env.MOON_BIN) return process.env.MOON_BIN;
+  if (process.env.MOON_HOME) return join(process.env.MOON_HOME, "bin", "moon");
+  return join(homedir(), ".moon", "bin", "moon");
+}
+
+async function resolveUnwasmPackage({ cacheDir, moonBin, env }) {
+  if (UNWASM_REPO) {
+    const unwasmDir = join(cacheDir, "unwasm");
+    if (!(await fileExists(join(unwasmDir, "moon.mod")))) {
+      await mkdir(cacheDir, { recursive: true });
+      console.log(`Cloning ${UNWASM_REPO} -> ${unwasmDir}`);
+      execFileSync("git", ["clone", "--depth", "1", UNWASM_REPO, unwasmDir], {
+        stdio: "inherit",
+        env,
+      });
+    } else {
+      try {
+        execFileSync("git", ["fetch", "--depth", "1", "origin", "main"], {
+          cwd: unwasmDir,
+          stdio: "ignore",
+          env,
+        });
+        const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: unwasmDir, env, encoding: "utf8" }).trim();
+        const remoteHead = execFileSync("git", ["rev-parse", "origin/main"], { cwd: unwasmDir, env, encoding: "utf8" }).trim();
+        if (localHead !== remoteHead) {
+          console.log(`Updating unwasm ${localHead.slice(0, 7)} -> ${remoteHead.slice(0, 7)}`);
+          execFileSync("git", ["reset", "--hard", "origin/main"], {
+            cwd: unwasmDir,
+            stdio: "inherit",
+            env,
+          });
+        }
+      } catch (err) {
+        console.warn(`unwasm fetch skipped: ${err.message}`);
+      }
+    }
+    return unwasmDir;
+  }
+
+  const modDir = join(cacheDir, "unwasm-mod");
+  const modFile = join(modDir, "moon.mod");
+  const pkgDir = join(modDir, ".mooncakes/f4ah6o/unwasm");
+  const expectedMod = [
+    `name = "f4ah6o/moon_node_unwasm_cache"`,
+    `version = "0.0.1"`,
+    ``,
+    `import {`,
+    `  "f4ah6o/unwasm@${UNWASM_VERSION}",`,
+    `}`,
+    ``,
+  ].join("\n");
+
+  await mkdir(modDir, { recursive: true });
+  let prevMod = "";
+  if (await fileExists(modFile)) {
+    prevMod = await readFile(modFile, "utf8");
+  }
+  const modChanged = prevMod !== expectedMod;
+  if (modChanged) {
+    await writeFile(modFile, expectedMod, "utf8");
+  }
+
+  if (modChanged || !(await fileExists(join(pkgDir, "moon.mod")))) {
+    console.log(`Resolving f4ah6o/unwasm@${UNWASM_VERSION} from mooncakes…`);
+    try {
+      execFileSync(moonBin, ["update"], { cwd: modDir, stdio: "inherit", env });
+    } catch (err) {
+      if (!(await fileExists(join(pkgDir, "moon.mod")))) {
+        console.warn(`moon update warning: ${err.message}`);
+      }
+    }
+    execFileSync(moonBin, ["check"], { cwd: modDir, stdio: "inherit", env });
+  }
+
+  if (!(await fileExists(join(pkgDir, "moon.mod")))) {
+    throw new Error(`Failed to resolve f4ah6o/unwasm@${UNWASM_VERSION} at ${pkgDir}`);
+  }
+  return pkgDir;
 }
 
 async function downloadFile(url, dest) {
@@ -617,48 +692,24 @@ export async function buildMoonBitSqlite({
   cacheDir = fileURLToPath(new URL("../.cache/", import.meta.url)),
 } = {}) {
   const moonBin = (await fileExists(resolveMoonBin())) ? resolveMoonBin() : "moon";
+  const moonBinDirs = [
+    ...(process.env.MOON_HOME ? [join(process.env.MOON_HOME, "bin")] : []),
+    join(homedir(), ".moon", "bin"),
+  ];
   const env = {
     ...process.env,
-    PATH: `${join(homedir(), ".moon", "bin")}:${process.env.PATH || ""}`,
+    PATH: `${moonBinDirs.join(":")}:${process.env.PATH || ""}`,
   };
 
-  const wasm2moonDir = join(cacheDir, "wasm2moon");
-  if (!(await fileExists(join(wasm2moonDir, "moon.mod")))) {
-    await mkdir(cacheDir, { recursive: true });
-    console.log(`Cloning ${WASM2MOON_REPO} -> ${wasm2moonDir}`);
-    execFileSync("git", ["clone", "--depth", "1", WASM2MOON_REPO, wasm2moonDir], {
-      stdio: "inherit",
-      env,
-    });
-  } else {
-    try {
-      execFileSync("git", ["fetch", "--depth", "1", "origin", "main"], {
-        cwd: wasm2moonDir,
-        stdio: "ignore",
-        env,
-      });
-      const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wasm2moonDir, env, encoding: "utf8" }).trim();
-      const remoteHead = execFileSync("git", ["rev-parse", "origin/main"], { cwd: wasm2moonDir, env, encoding: "utf8" }).trim();
-      if (localHead !== remoteHead) {
-        console.log(`Updating wasm2moon ${localHead.slice(0, 7)} -> ${remoteHead.slice(0, 7)}`);
-        execFileSync("git", ["reset", "--hard", "origin/main"], {
-          cwd: wasm2moonDir,
-          stdio: "inherit",
-          env,
-        });
-      }
-    } catch (err) {
-      console.warn(`wasm2moon fetch skipped: ${err.message}`);
-    }
-  }
+  const unwasmDir = await resolveUnwasmPackage({ cacheDir, moonBin, env });
 
-  console.log("Building wasm2moon native CLI (--release)…");
+  console.log("Building unwasm native CLI (--release)…");
   execFileSync(moonBin, ["build", "--target", "native", "--release", "cmd/main"], {
-    cwd: wasm2moonDir,
+    cwd: unwasmDir,
     stdio: "inherit",
     env,
   });
-  const cliBin = join(wasm2moonDir, "_build/native/release/build/cmd/main/main.exe");
+  const cliBin = join(unwasmDir, "_build/native/release/build/cmd/main/main.exe");
 
   const wasmDir = join(cacheDir, "sqlite-wasm");
   await mkdir(wasmDir, { recursive: true });
@@ -676,7 +727,7 @@ export async function buildMoonBitSqlite({
       env,
     });
 
-    await cp(join(wasm2moonDir, "examples/sqlite_pure/sqlite"), join(workDir, "sqlite"), {
+    await cp(join(unwasmDir, "examples/sqlite_pure/sqlite"), join(workDir, "sqlite"), {
       recursive: true,
     });
     await copyFile(join(workDir, "sqlite/moon.pkg.template"), join(workDir, "sqlite/moon.pkg"));
