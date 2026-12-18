@@ -14,7 +14,7 @@ import { gzipSync } from "node:zlib";
 
 const SQLITE_WASM_VERSION = process.env.SQLITE_WASM_VERSION || "3.55.0-build1";
 const SQLITE_WASM_URL = `https://unpkg.com/@sqlite.org/sqlite-wasm@${SQLITE_WASM_VERSION}/dist/sqlite3.wasm`;
-const UNWASM_VERSION = process.env.UNWASM_VERSION || "0.1.1";
+const UNWASM_VERSION = process.env.UNWASM_VERSION || "0.1.2";
 const UNWASM_REPO = process.env.UNWASM_REPO || "";
 
 const JS_BRIDGE_PKG = `import {
